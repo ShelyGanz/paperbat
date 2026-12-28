@@ -402,6 +402,8 @@
   "settings.reset_home": "होम और पिन किए गए टूल रीसेट करें",
   "settings.restore_session": "पिछला सत्र पुनर्स्थापित करने का विकल्प दिखाएँ",
   "settings.restore_session_hint": "दस्तावेज़ खुले रह जाने पर स्टार्टअप पर रिकवरी बैनर दिखाएँ।",
+  "settings.show_menu_bar": "मेनू बार में आइकन दिखाएँ",
+  "settings.show_menu_bar_hint": "त्वरित क्रियाएँ स्क्रीन के ऊपर उपलब्ध रखें।",
   "settings.show_tray": "सिस्टम ट्रे आइकन दिखाएँ",
   "settings.show_tray_hint": "सूचना क्षेत्र में त्वरित क्रियाएँ रखें। इसे बंद करने पर ट्रे में बंद करना भी बंद हो जाएगा।",
   "settings.tab.appearance": "रूप और होम",

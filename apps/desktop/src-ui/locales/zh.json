@@ -402,6 +402,8 @@
   "settings.reset_home": "重置主页与固定工具",
   "settings.restore_session": "提示恢复上次会话",
   "settings.restore_session_hint": "如果上次有未关闭的文档，则在启动时显示恢复横幅。",
+  "settings.show_menu_bar": "在菜单栏显示图标",
+  "settings.show_menu_bar_hint": "将快捷操作保留在屏幕顶部。",
   "settings.show_tray": "显示系统托盘图标",
   "settings.show_tray_hint": "在通知区域保留快捷操作。关闭此项也会同时禁用最小化到托盘。",
   "settings.tab.appearance": "外观与主页",

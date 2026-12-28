@@ -402,6 +402,8 @@
   "settings.reset_home": "Startseite & angeheftete Tools zurücksetzen",
   "settings.restore_session": "Wiederherstellung der letzten Sitzung anbieten",
   "settings.restore_session_hint": "Zeigt beim Start ein Banner an, wenn Dokumente offen geblieben sind.",
+  "settings.show_menu_bar": "Symbol in der Menüleiste anzeigen",
+  "settings.show_menu_bar_hint": "Schnellaktionen am oberen Bildschirmrand bereithalten.",
   "settings.show_tray": "Infobereich-Symbol anzeigen",
   "settings.show_tray_hint": "Schnellaktionen im Infobereich behalten. Beim Ausschalten wird auch das Schließen in den Infobereich deaktiviert.",
   "settings.tab.appearance": "Darstellung & Startseite",

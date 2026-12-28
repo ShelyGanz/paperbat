@@ -402,6 +402,8 @@
   "settings.reset_home": "Zresetuj ekran główny i przypięte",
   "settings.restore_session": "Proponuj przywrócenie poprzedniej sesji",
   "settings.restore_session_hint": "Pokaż baner odzyskiwania przy starcie, jeśli dokumenty zostały otwarte.",
+  "settings.show_menu_bar": "Pokaż ikonę na pasku menu",
+  "settings.show_menu_bar_hint": "Zachowaj szybkie akcje u góry ekranu.",
   "settings.show_tray": "Pokaż ikonę w zasobniku systemowym",
   "settings.show_tray_hint": "Zachowaj szybkie akcje w obszarze powiadomień. Wyłączenie wyłącza też zamykanie do zasobnika.",
   "settings.tab.appearance": "Wygląd i ekran główny",

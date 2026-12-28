@@ -402,6 +402,8 @@
   "settings.reset_home": "Restaurar Início e ferramentas fixadas",
   "settings.restore_session": "Oferecer restaurar sessão anterior",
   "settings.restore_session_hint": "Mostra o banner de recuperação ao iniciar se documentos ficaram abertos.",
+  "settings.show_menu_bar": "Mostrar ícone na barra de menus",
+  "settings.show_menu_bar_hint": "Mantenha as ações rápidas na parte superior da tela.",
   "settings.show_tray": "Mostrar ícone na bandeja do sistema",
   "settings.show_tray_hint": "Mantém ações rápidas na área de notificação. Desativar também desativa fechar para a bandeja.",
   "settings.tab.appearance": "Aparência e Início",

@@ -402,6 +402,8 @@
   "settings.reset_home": "إعادة ضبط الرئيسية والأدوات المثبتة",
   "settings.restore_session": "عرض استعادة الجلسة السابقة",
   "settings.restore_session_hint": "عرض شريط الاستعادة عند البدء إذا تُركت مستندات مفتوحة.",
+  "settings.show_menu_bar": "إظهار الأيقونة في شريط القوائم",
+  "settings.show_menu_bar_hint": "إبقاء الإجراءات السريعة في أعلى الشاشة.",
   "settings.show_tray": "إظهار أيقونة شريط النظام",
   "settings.show_tray_hint": "إبقاء الإجراءات السريعة في منطقة الإشعارات. إيقاف هذا الخيار يعطل الإغلاق إلى أيقونة النظام أيضاً.",
   "settings.tab.appearance": "المظهر والرئيسية",

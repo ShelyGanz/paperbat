@@ -402,6 +402,8 @@
   "settings.reset_home": "Khôi phục Trang chủ & công cụ đã ghim",
   "settings.restore_session": "Đề nghị khôi phục phiên trước",
   "settings.restore_session_hint": "Hiển thị thanh khôi phục khi khởi động nếu còn tài liệu đang mở.",
+  "settings.show_menu_bar": "Hiện biểu tượng trên thanh menu",
+  "settings.show_menu_bar_hint": "Giữ các thao tác nhanh ở đầu màn hình.",
   "settings.show_tray": "Hiện biểu tượng ở khay hệ thống",
   "settings.show_tray_hint": "Giữ thao tác nhanh ở vùng thông báo. Tắt mục này cũng tắt thu xuống khay.",
   "settings.tab.appearance": "Giao diện & Trang chủ",

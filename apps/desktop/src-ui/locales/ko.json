@@ -402,6 +402,8 @@
   "settings.reset_home": "홈 및 고정 도구 초기화",
   "settings.restore_session": "이전 세션 복원 안내 표시",
   "settings.restore_session_hint": "문서가 열린 채 종료된 경우 시작할 때 복원 배너를 표시합니다.",
+  "settings.show_menu_bar": "메뉴 막대에 아이콘 표시",
+  "settings.show_menu_bar_hint": "빠른 작업을 화면 상단에 둡니다.",
   "settings.show_tray": "시스템 트레이 아이콘 표시",
   "settings.show_tray_hint": "알림 영역에 빠른 작업을 유지합니다. 끄면 트레이 최소화도 함께 비활성화됩니다.",
   "settings.tab.appearance": "모양 및 홈",

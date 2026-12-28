@@ -402,6 +402,8 @@
   "settings.reset_home": "Ana sayfayı ve sabitlenenleri sıfırla",
   "settings.restore_session": "Önceki oturumu geri yüklemeyi öner",
   "settings.restore_session_hint": "Belgeler açık kaldıysa başlangıçta kurtarma bandını gösterir.",
+  "settings.show_menu_bar": "Menü çubuğunda simge göster",
+  "settings.show_menu_bar_hint": "Hızlı eylemleri ekranın üst kısmında tutun.",
   "settings.show_tray": "Sistem tepsisi simgesini göster",
   "settings.show_tray_hint": "Bildirim alanında hızlı eylemleri tutar. Kapatıldığında tepsiye küçültme de devre dışı kalır.",
   "settings.tab.appearance": "Görünüm ve Ana Sayfa",

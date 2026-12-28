@@ -402,6 +402,8 @@
   "settings.reset_home": "Startpagina & vastgemaakte tools resetten",
   "settings.restore_session": "Vorige sessie herstellen aanbieden",
   "settings.restore_session_hint": "Toon de herstelbanner bij opstarten als er documenten openstonden.",
+  "settings.show_menu_bar": "Pictogram in de menubalk tonen",
+  "settings.show_menu_bar_hint": "Houd snelle acties bovenaan het scherm bij de hand.",
   "settings.show_tray": "Systeemvakpictogram tonen",
   "settings.show_tray_hint": "Houd snelle acties in het systeemvak. Uitschakelen schakelt ook sluiten naar systeemvak uit.",
   "settings.tab.appearance": "Weergave & startpagina",

@@ -402,6 +402,8 @@
   "settings.reset_home": "Malê û amûrên pêvekirî vegerîne",
   "settings.restore_session": "Vegerandina danişîna berê pêşniyar bike",
   "settings.restore_session_hint": "Ger belge vekirî mabûn, di destpêkê de banera vegerandinê nîşan bide.",
+  "settings.show_menu_bar": "Îkonê di darikê menuyê de nîşan bide",
+  "settings.show_menu_bar_hint": "Çalakiyên bilez li jora ekranê bihêle.",
   "settings.show_tray": "Îkona siniya pergalê nîşan bide",
   "settings.show_tray_hint": "Çalakiyên bilez di qada agahdarkirinê de bihêle. Girtina vê, girtina bi siniyê jî neçalak dike.",
   "settings.tab.appearance": "Xuyabûn û Mal",

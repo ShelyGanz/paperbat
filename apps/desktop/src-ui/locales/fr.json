@@ -402,6 +402,8 @@
   "settings.reset_home": "Réinitialiser l'accueil et les favoris",
   "settings.restore_session": "Proposer de restaurer la session précédente",
   "settings.restore_session_hint": "Affiche la bannière de récupération au démarrage si des documents étaient ouverts.",
+  "settings.show_menu_bar": "Afficher l’icône dans la barre des menus",
+  "settings.show_menu_bar_hint": "Gardez les actions rapides en haut de l’écran.",
   "settings.show_tray": "Afficher l'icône dans la zone système",
   "settings.show_tray_hint": "Garde les actions rapides dans la zone de notification. Le désactiver désactive aussi la réduction dans la zone système.",
   "settings.tab.appearance": "Apparence et accueil",

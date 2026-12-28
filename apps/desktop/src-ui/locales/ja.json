@@ -402,6 +402,8 @@
   "settings.reset_home": "ホームとピン留めツールをリセット",
   "settings.restore_session": "前回のセッション復元を提案する",
   "settings.restore_session_hint": "文書が開いたまま終了した場合、起動時に復元バナーを表示します。",
+  "settings.show_menu_bar": "メニューバーにアイコンを表示",
+  "settings.show_menu_bar_hint": "クイック操作を画面上部に常に表示します。",
   "settings.show_tray": "システムトレイアイコンを表示",
   "settings.show_tray_hint": "通知領域にクイック操作を残します。オフにするとトレイ格納も無効になります。",
   "settings.tab.appearance": "外観とホーム",

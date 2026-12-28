@@ -402,6 +402,8 @@
   "settings.reset_home": "Reset Beranda & alat tersemat",
   "settings.restore_session": "Tawarkan pemulihan sesi sebelumnya",
   "settings.restore_session_hint": "Tampilkan banner pemulihan saat mulai jika ada dokumen yang masih terbuka.",
+  "settings.show_menu_bar": "Tampilkan ikon di bilah menu",
+  "settings.show_menu_bar_hint": "Simpan tindakan cepat di bagian atas layar.",
   "settings.show_tray": "Tampilkan ikon baki sistem",
   "settings.show_tray_hint": "Simpan aksi cepat di area notifikasi. Mematikan ini juga menonaktifkan tutup ke baki.",
   "settings.tab.appearance": "Tampilan & Beranda",

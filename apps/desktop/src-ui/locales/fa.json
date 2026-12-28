@@ -402,6 +402,8 @@
   "settings.reset_home": "بازنشانی خانه و ابزارهای سنجاق‌شده",
   "settings.restore_session": "پیشنهاد بازیابی نشست پیشین",
   "settings.restore_session_hint": "اگر اسنادی باز مانده بودند، هنگام راه‌اندازی بنر بازیابی نشان داده شود.",
+  "settings.show_menu_bar": "نمایش نماد در نوار منو",
+  "settings.show_menu_bar_hint": "کنش‌های سریع را در بالای صفحه نگه دارید.",
   "settings.show_tray": "نمایش نماد سینی سیستم",
   "settings.show_tray_hint": "کنش‌های سریع در ناحیهٔ اعلان نگه داشته شوند. خاموش کردن این گزینه بستن به سینی را هم غیرفعال می‌کند.",
   "settings.tab.appearance": "ظاهر و خانه",

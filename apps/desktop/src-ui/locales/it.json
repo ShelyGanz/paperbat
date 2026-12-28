@@ -402,6 +402,8 @@
   "settings.reset_home": "Ripristina Home e strumenti fissati",
   "settings.restore_session": "Proponi di ripristinare la sessione precedente",
   "settings.restore_session_hint": "Mostra il banner di recupero all'avvio se erano aperti dei documenti.",
+  "settings.show_menu_bar": "Mostra icona nella barra dei menu",
+  "settings.show_menu_bar_hint": "Tieni le azioni rapide nella parte superiore dello schermo.",
   "settings.show_tray": "Mostra icona nella barra di sistema",
   "settings.show_tray_hint": "Mantiene le azioni rapide nell'area di notifica. Disattivandolo si disattiva anche la chiusura nella barra.",
   "settings.tab.appearance": "Aspetto e Home",
