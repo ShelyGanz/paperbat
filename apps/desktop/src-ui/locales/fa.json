@@ -395,7 +395,7 @@
   "settings.home_sections": "بخش‌های صفحهٔ خانه",
   "settings.home_templates": "الگوها",
   "settings.home_tools": "ابزارهای سنجاق‌شده / پیشنهادی",
-  "settings.offline_note": "Paperbat کاملاً آفلاین و بدون حساب کاربری، تحلیل یا تله‌متری پس‌زمینه کار می‌کند. بررسی به‌روزرسانی فقط وقتی فعال باشد با github.com/TargetZero1/paperbat تماس می‌گیرد.",
+  "settings.offline_note": "Paperbat کاملاً آفلاین و بدون حساب کاربری، تحلیل یا تله‌متری پس‌زمینه کار می‌کند. بررسی به‌روزرسانی فقط وقتی فعال باشد با github.com/ShelyGanz/paperbat تماس می‌گیرد.",
   "settings.print_dpi": "کیفیت چاپ پیش‌فرض",
   "settings.print_margins": "حاشیه‌های چاپ پیش‌فرض",
   "settings.recent_layout": "چیدمان پرونده‌های اخیر",

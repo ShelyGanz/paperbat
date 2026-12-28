@@ -1,48 +1,60 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/wordmark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/wordmark.png">
-    <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/wordmark.png" alt="Paperbat logo" width="760">
-  </picture>
+  <img src="docs/wordmark.png" alt="Paperbat logo" width="640">
 </p>
 
-<p align="center"><b>A free, offline PDF editor built in pure Rust. Comes as a desktop app, a CLI, and a 23-tool MCP server.</b></p>
+<p align="center"><b>Paperbat for macOS: a free, offline PDF editor that looks and behaves like a Mac app.</b></p>
 
 <p align="center">
-  <a href="https://github.com/TargetZero1/paperbat/releases/latest"><img src="https://img.shields.io/github/v/release/TargetZero1/paperbat?color=e5484d&amp;label=release" alt="Release"></a>
-  <img src="https://img.shields.io/badge/unsafe_code-forbid-34d399" alt="forbid unsafe_code">
+  <img src="https://img.shields.io/badge/macOS-12%2B-000000" alt="macOS 12 or later">
+  <img src="https://img.shields.io/badge/Apple%20Silicon%20%7C%20Intel-supported-0a7aff" alt="Apple Silicon and Intel">
   <img src="https://img.shields.io/badge/offline-zero%20telemetry-22c55e" alt="Offline, zero telemetry">
-  <img src="https://img.shields.io/badge/Rust-2024%20Edition-e05a3a" alt="Rust 2024">
-  <img src="https://img.shields.io/badge/Windows%20Installer-6.30%20MB-38bdf8" alt="6.30 MB installer">
   <img src="https://img.shields.io/badge/languages-21-a855f7" alt="21 languages">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
 </p>
 
 <p align="center">
-  <a href="#why-i-built-it">Why Paperbat</a> ·
-  <a href="#screenshots">Screenshots</a> ·
-  <a href="#speed-and-footprint">Benchmarks</a> ·
-  <a href="#install">Install</a> ·
+  <a href="#build-the-mac-app">Build the Mac app</a> ·
+  <a href="#what-this-fork-changes">What this fork changes</a> ·
   <a href="#whats-inside">Tools</a> ·
   <a href="#security-and-privacy">Security</a> ·
-  <a href="#building-from-source">Build</a>
+  <a href="#license">License</a>
 </p>
 
 <p align="center">
-  Windows Scoop (live) <code>scoop bucket add paperbat https://github.com/TargetZero1/paperbat &amp;&amp; scoop install paperbat/paperbat</code><br>
-  Windows Winget (PR open) <code>winget install TargetZero1.Paperbat</code><br>
-  Linux AppImageHub (live) or grab binaries straight from <a href="https://github.com/TargetZero1/paperbat/releases/latest"><b>the latest GitHub release</b></a>
+  <img src="docs/images/paperbat-macos-home.png" alt="Paperbat home screen on macOS, light theme" width="100%">
 </p>
-
-<br>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-home.png" alt="Paperbat home screen showing pinned tools, offline templates, and recent PDFs" width="100%">
-  <br>
-  <sub>Home screen with pinned tools, offline templates, PDF Spaces, and recent files.</sub>
+  <img src="docs/images/paperbat-macos-studio.png" alt="An open PDF in Paperbat on macOS, dark theme" width="100%">
 </p>
+
+This is a fork of [TargetZero1/paperbat](https://github.com/TargetZero1/paperbat) by Vijay Brara and the Paperbat contributors. The PDF engine, the CLI and the MCP server are theirs and unchanged. This fork reworks the desktop app for the Mac.
+
+## What this fork changes
+
+- **One toolbar instead of three.** The window buttons, document tabs, search and Settings share a single title bar. The menu button, language list and theme switch moved to the menu bar and Settings.
+- **A full menu bar.** File, View, Tools and Help reach the common actions, in English and Russian.
+- **Trackpad zoom.** Pinch to zoom a page.
+- **Safe quitting.** `Cmd+Q` asks first if a document has unsaved edits.
+- **Mac look in light and dark.** System font, sidebar and segmented controls, with the theme following macOS by default.
+
+Windows, Linux and Android builds keep the original look: the Mac styles live in [`macos.css`](apps/desktop/src-ui/macos.css) and apply only on a Mac.
+
+## Build the Mac app
+
+```sh
+git clone https://github.com/ShelyGanz/paperbat.git
+cd paperbat
+./scripts/build-macos.sh
+```
+
+The script detects Apple Silicon or Intel, installs what is missing (Xcode Command Line Tools, Rust, Trunk, the Tauri CLI) and opens the folder with the finished `.dmg`.
+
+The app is not notarized by Apple. If macOS blocks a copy you downloaded or received from someone else, open **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 ---
+
+The rest of this page comes from the original project. Its packages, benchmarks and `Ctrl` shortcuts describe the original builds; on a Mac, use `Cmd` instead of `Ctrl`.
 
 <table>
 <tr>

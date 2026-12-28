@@ -266,6 +266,17 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// Quit, asking first when documents have unsaved edits.
+fn request_quit(app: &tauri::AppHandle) {
+    if FRONTEND_READY.load(Ordering::SeqCst) && HAS_UNSAVED_TABS.load(Ordering::SeqCst) {
+        show_main_window(app);
+        let _ = app.emit("confirm-quit-unsaved", ());
+    } else {
+        cleanup_session_temp();
+        app.exit(0);
+    }
+}
+
 #[tauri::command]
 fn cmd_get_startup_files(state: tauri::State<'_, StartupFiles>) -> Vec<String> {
     FRONTEND_READY.store(true, Ordering::SeqCst);
@@ -1851,17 +1862,7 @@ pub fn run() {
                             save_desktop_settings(app, &updated);
                             let _ = app.emit("desktop-settings-changed", updated);
                         }
-                        "quit" => {
-                            if FRONTEND_READY.load(Ordering::SeqCst)
-                                && HAS_UNSAVED_TABS.load(Ordering::SeqCst)
-                            {
-                                show_main_window(app);
-                                let _ = app.emit("confirm-quit-unsaved", ());
-                            } else {
-                                cleanup_session_temp();
-                                app.exit(0);
-                            }
-                        }
+                        "quit" => request_quit(app),
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -1899,6 +1900,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let WindowEvent::Resized(_) = event {
+                let _ = window.emit("window-fullscreen", window.is_fullscreen().unwrap_or(false));
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 #[cfg(not(target_os = "android"))]
                 if cfg!(target_os = "windows")

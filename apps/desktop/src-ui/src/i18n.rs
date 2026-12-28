@@ -99,7 +99,8 @@ fn detect_browser_locale(manifest: &[LocaleMeta]) -> Option<String> {
         .map(|m| m.code.clone())
 }
 
-fn is_mac() -> bool {
+/// Whether the UI runs on a Mac, where window chrome and menus follow macOS conventions.
+pub fn is_mac() -> bool {
     thread_local! {
         static MAC: bool = web_sys::window()
             .and_then(|w| w.navigator().platform().ok())

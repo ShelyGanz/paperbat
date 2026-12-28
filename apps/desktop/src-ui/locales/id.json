@@ -395,7 +395,7 @@
   "settings.home_sections": "Bagian layar Beranda",
   "settings.home_templates": "Templat",
   "settings.home_tools": "Alat tersemat / disarankan",
-  "settings.offline_note": "Paperbat bekerja sepenuhnya offline tanpa akun, analitik, atau telemetri. Cek pembaruan hanya menghubungi github.com/TargetZero1/paperbat jika diaktifkan.",
+  "settings.offline_note": "Paperbat bekerja sepenuhnya offline tanpa akun, analitik, atau telemetri. Cek pembaruan hanya menghubungi github.com/ShelyGanz/paperbat jika diaktifkan.",
   "settings.print_dpi": "Kualitas cetak bawaan",
   "settings.print_margins": "Margin cetak bawaan",
   "settings.recent_layout": "Tata letak file terbaru",

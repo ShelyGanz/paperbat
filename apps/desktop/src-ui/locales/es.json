@@ -395,7 +395,7 @@
   "settings.home_sections": "Secciones de Inicio",
   "settings.home_templates": "Plantillas",
   "settings.home_tools": "Herramientas fijadas / sugeridas",
-  "settings.offline_note": "Paperbat funciona sin conexión, sin cuentas, análisis ni telemetría. Las actualizaciones solo consultan github.com/TargetZero1/paperbat si lo activas.",
+  "settings.offline_note": "Paperbat funciona sin conexión, sin cuentas, análisis ni telemetría. Las actualizaciones solo consultan github.com/ShelyGanz/paperbat si lo activas.",
   "settings.print_dpi": "Calidad de impresión predeterminada",
   "settings.print_margins": "Márgenes de impresión predeterminados",
   "settings.recent_layout": "Vista de archivos recientes",

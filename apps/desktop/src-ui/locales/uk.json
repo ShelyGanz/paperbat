@@ -395,7 +395,7 @@
   "settings.home_sections": "Розділи головної сторінки",
   "settings.home_templates": "Шаблони",
   "settings.home_tools": "Закріплені / рекомендовані інструменти",
-  "settings.offline_note": "Paperbat працює повністю офлайн без облікових записів, аналітики й телеметрії. Перевірка оновлень звертається до github.com/TargetZero1/paperbat лише коли увімкнена.",
+  "settings.offline_note": "Paperbat працює повністю офлайн без облікових записів, аналітики й телеметрії. Перевірка оновлень звертається до github.com/ShelyGanz/paperbat лише коли увімкнена.",
   "settings.print_dpi": "Типова якість друку",
   "settings.print_margins": "Типові поля друку",
   "settings.recent_layout": "Вигляд останніх файлів",

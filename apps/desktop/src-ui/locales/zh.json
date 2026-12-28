@@ -395,7 +395,7 @@
   "settings.home_sections": "主页区块",
   "settings.home_templates": "模板",
   "settings.home_tools": "已固定 / 推荐工具",
-  "settings.offline_note": "Paperbat 完全离线运行，无账户、分析或遥测。仅在开启时才会连接 github.com/TargetZero1/paperbat 检查更新。",
+  "settings.offline_note": "Paperbat 完全离线运行，无账户、分析或遥测。仅在开启时才会连接 github.com/ShelyGanz/paperbat 检查更新。",
   "settings.print_dpi": "默认打印质量",
   "settings.print_margins": "默认打印边距",
   "settings.recent_layout": "最近文件布局",

@@ -1655,13 +1655,29 @@ pub fn storage_remove(key: &str) {
     }
 }
 
-pub fn set_document_theme(theme: &str) {
+fn set_root_attribute(name: &str, value: &str) {
     if let Some(el) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.document_element())
     {
-        let _ = el.set_attribute("data-theme", theme);
+        let _ = el.set_attribute(name, value);
     }
+}
+
+/// Let `macos.css` style the window natively on a Mac.
+pub fn mark_platform() {
+    if crate::i18n::is_mac() {
+        set_root_attribute("data-platform", "macos");
+    }
+}
+
+/// Full-screen windows have no traffic lights, so the toolbar can use that space.
+pub fn set_document_fullscreen(fullscreen: bool) {
+    set_root_attribute("data-fullscreen", if fullscreen { "true" } else { "false" });
+}
+
+pub fn set_document_theme(theme: &str) {
+    set_root_attribute("data-theme", theme);
 }
 
 pub fn now_hhmm() -> String {

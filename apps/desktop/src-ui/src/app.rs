@@ -1201,6 +1201,9 @@ pub fn App() -> impl IntoView {
             let shift = payload.get("shift").and_then(|v| v.as_bool()) == Some(true);
             replay_shortcut(key, shift);
         });
+        listen_tauri_event("window-fullscreen", move |payload| {
+            tauri_api::set_document_fullscreen(payload.as_bool() == Some(true));
+        });
 
         listen_tauri_event("tauri://drag-enter", move |_| set_drag_hover.set(true));
         listen_tauri_event("update-progress", move |payload| {
@@ -1558,6 +1561,15 @@ pub fn App() -> impl IntoView {
         }
     };
 
+    // macOS menu bar entries without a keyboard shortcut in the UI.
+    Effect::new(move |_| {
+        listen_tauri_event("menu-command", move |payload| {
+            if let Some(cmd) = payload.as_str() {
+                run_command(cmd);
+            }
+        });
+    });
+
     let select_tool_from_dir = Callback::new(move |tool_id: String| {
         run_command(&tool_id);
     });
@@ -1565,9 +1577,12 @@ pub fn App() -> impl IntoView {
     view! {
         <div class="app-shell">
             // Top Chrome Bar (Acrobat-style multi-tab navigation)
-            <header class="chrome-bar">
+            <header
+                class="chrome-bar"
+                data-tauri-drag-region=crate::i18n::is_mac().then_some("deep")
+            >
                 <div class="chrome-left">
-                    <div style="position:relative">
+                    <div class="chrome-menu" style="position:relative">
                         <button
                             type="button"
                             class="chrome-btn"
@@ -1650,6 +1665,7 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class=move || if active_tab_id.get() == "all_tools" { "chrome-btn active" } else { "chrome-btn" }
+                        title=move || i18n.t("nav.all_tools", "All tools")
                         on:click=move |_| set_active_tab_id.set("all_tools".to_string())
                     >
                         {svg_icon(IC_GRID, 15, "currentColor")}
@@ -1669,6 +1685,7 @@ pub fn App() -> impl IntoView {
                                 view! {
                                     <div
                                         class=move || if active_tab_id.get() == tid { "doc-tab active" } else { "doc-tab" }
+                                        data-tauri-drag-region="false"
                                         on:click=move |_| set_active_tab_id.set(tid_click.clone())
                                     >
                                         {svg_icon(IC_STAR, 12, "#f59e0b")}
@@ -1694,6 +1711,7 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class=move || if active_tab_id.get() == "spaces" { "chrome-btn spaces-pill active" } else { "chrome-btn spaces-pill" }
+                        title=move || i18n.t("nav.spaces", "Work across files")
                         on:click=move |_| set_active_tab_id.set("spaces".to_string())
                     >
                         {svg_icon(IC_LAYERS, 14, "#f472b6")}
@@ -1702,8 +1720,17 @@ pub fn App() -> impl IntoView {
 
                     <button
                         type="button"
-                        class="chrome-btn chrome-btn-outline"
-                        on:click=move |_| create_sample_cb.run(())
+                        class="chrome-btn chrome-btn-outline chrome-create"
+                        title=move || if crate::i18n::is_mac() {
+                            i18n.t("menu.open_pdf", "Open PDF… (Ctrl+O)")
+                        } else {
+                            i18n.t("nav.create", "Create")
+                        }
+                        on:click=move |_| if crate::i18n::is_mac() {
+                            open_file_dialog.run(());
+                        } else {
+                            create_sample_cb.run(());
+                        }
                     >
                         {svg_icon(IC_PLUS, 14, "currentColor")}
                         <span>{move || i18n.t("nav.create", "Create")}</span>
@@ -1713,7 +1740,7 @@ pub fn App() -> impl IntoView {
                 <div class="chrome-right">
                     <button
                         type="button"
-                        class="chrome-btn chrome-btn-outline"
+                        class="chrome-btn chrome-btn-outline chrome-search"
                         title=move || i18n.t("menu.command_palette", "Command Palette (Ctrl+K)")
                         on:click=move |_| {
                             set_palette_query.set(String::new());
@@ -1807,7 +1834,7 @@ pub fn App() -> impl IntoView {
 
                     <button
                         type="button"
-                        class="rail-btn"
+                        class="rail-btn chrome-in-menu"
                         title=move || i18n.t("menu.shortcuts", "Keyboard Shortcuts (?)")
                         on:click=move |_| set_shortcuts_open.set(true)
                     >
@@ -1826,7 +1853,7 @@ pub fn App() -> impl IntoView {
 
                     <button
                         type="button"
-                        class="rail-btn"
+                        class="rail-btn chrome-in-menu"
                         title=move || i18n.t("nav.toggle_theme", "Toggle Dark / Light theme")
                         on:click=move |_| set_theme.update(|t| {
                             let eff = resolve_effective_theme(t);
@@ -1996,9 +2023,11 @@ pub fn App() -> impl IntoView {
                             }
                         }}
                     </button>
-                    " · "
-                    <kbd>{crate::i18n::shortcut("Ctrl+K")}</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
-                    <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
+                    <span class="status-hints">
+                        " · "
+                        <kbd>{crate::i18n::shortcut("Ctrl+K")}</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
+                        <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
+                    </span>
                 </span>
             </footer>
 

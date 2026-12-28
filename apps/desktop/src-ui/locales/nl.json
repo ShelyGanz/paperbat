@@ -395,7 +395,7 @@
   "settings.home_sections": "Startpagina-secties",
   "settings.home_templates": "Sjablonen",
   "settings.home_tools": "Vastgemaakte / voorgestelde tools",
-  "settings.offline_note": "Paperbat werkt volledig offline zonder accounts, analytics of telemetrie. Updatecontroles bereiken github.com/TargetZero1/paperbat alleen indien ingeschakeld.",
+  "settings.offline_note": "Paperbat werkt volledig offline zonder accounts, analytics of telemetrie. Updatecontroles bereiken github.com/ShelyGanz/paperbat alleen indien ingeschakeld.",
   "settings.print_dpi": "Standaard afdrukkwaliteit",
   "settings.print_margins": "Standaard afdrukmarges",
   "settings.recent_layout": "Indeling recente bestanden",

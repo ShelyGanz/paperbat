@@ -395,7 +395,7 @@
   "settings.home_sections": "होम स्क्रीन अनुभाग",
   "settings.home_templates": "टेम्पलेट",
   "settings.home_tools": "पिन / सुझाए गए टूल",
-  "settings.offline_note": "Paperbat बिना किसी खाते या टेलीमेट्री के पूरी तरह ऑफ़लाइन चलता है। सक्षम करने पर अपडेट जाँच केवल github.com/TargetZero1/paperbat से जुड़ती है।",
+  "settings.offline_note": "Paperbat बिना किसी खाते या टेलीमेट्री के पूरी तरह ऑफ़लाइन चलता है। सक्षम करने पर अपडेट जाँच केवल github.com/ShelyGanz/paperbat से जुड़ती है।",
   "settings.print_dpi": "डिफ़ॉल्ट प्रिंट गुणवत्ता",
   "settings.print_margins": "डिफ़ॉल्ट प्रिंट मार्जिन",
   "settings.recent_layout": "हाल की फ़ाइलों का लेआउट",

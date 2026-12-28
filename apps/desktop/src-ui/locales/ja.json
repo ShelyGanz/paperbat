@@ -395,7 +395,7 @@
   "settings.home_sections": "ホーム画面のセクション",
   "settings.home_templates": "テンプレート",
   "settings.home_tools": "ピン留め / おすすめツール",
-  "settings.offline_note": "Paperbatはアカウントや計測なしで完全オフライン動作します。更新確認は有効時のみ github.com/TargetZero1/paperbat に接続します。",
+  "settings.offline_note": "Paperbatはアカウントや計測なしで完全オフライン動作します。更新確認は有効時のみ github.com/ShelyGanz/paperbat に接続します。",
   "settings.print_dpi": "既定の印刷品質",
   "settings.print_margins": "既定の印刷余白",
   "settings.recent_layout": "最近使ったファイルの表示",

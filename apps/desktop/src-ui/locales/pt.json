@@ -395,7 +395,7 @@
   "settings.home_sections": "Seções da tela inicial",
   "settings.home_templates": "Modelos",
   "settings.home_tools": "Ferramentas fixadas / sugeridas",
-  "settings.offline_note": "O Paperbat funciona totalmente offline sem contas, análises ou telemetria. A verificação de atualizações só acessa github.com/TargetZero1/paperbat quando ativada.",
+  "settings.offline_note": "O Paperbat funciona totalmente offline sem contas, análises ou telemetria. A verificação de atualizações só acessa github.com/ShelyGanz/paperbat quando ativada.",
   "settings.print_dpi": "Qualidade de impressão padrão",
   "settings.print_margins": "Margens de impressão padrão",
   "settings.recent_layout": "Layout de arquivos recentes",

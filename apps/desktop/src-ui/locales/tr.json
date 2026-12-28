@@ -395,7 +395,7 @@
   "settings.home_sections": "Ana ekran bölümleri",
   "settings.home_templates": "Şablonlar",
   "settings.home_tools": "Sabitlenen / önerilen araçlar",
-  "settings.offline_note": "Paperbat hesap, analiz veya telemetri olmadan tamamen çevrimdışı çalışır. Güncelleme denetimi yalnızca açıkken github.com/TargetZero1/paperbat adresine bağlanır.",
+  "settings.offline_note": "Paperbat hesap, analiz veya telemetri olmadan tamamen çevrimdışı çalışır. Güncelleme denetimi yalnızca açıkken github.com/ShelyGanz/paperbat adresine bağlanır.",
   "settings.print_dpi": "Varsayılan yazdırma kalitesi",
   "settings.print_margins": "Varsayılan yazdırma kenar boşlukları",
   "settings.recent_layout": "Son dosyalar düzeni",

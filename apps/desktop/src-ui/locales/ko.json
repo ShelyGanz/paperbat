@@ -395,7 +395,7 @@
   "settings.home_sections": "홈 화면 섹션",
   "settings.home_templates": "템플릿",
   "settings.home_tools": "고정 / 추천 도구",
-  "settings.offline_note": "Paperbat은 계정이나 분석, 원격 측정 없이 완전히 오프라인으로 동작합니다. 업데이트 확인은 켰을 때만 github.com/TargetZero1/paperbat에 연결합니다.",
+  "settings.offline_note": "Paperbat은 계정이나 분석, 원격 측정 없이 완전히 오프라인으로 동작합니다. 업데이트 확인은 켰을 때만 github.com/ShelyGanz/paperbat에 연결합니다.",
   "settings.print_dpi": "기본 인쇄 품질",
   "settings.print_margins": "기본 인쇄 여백",
   "settings.recent_layout": "최근 파일 보기 방식",

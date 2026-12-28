@@ -395,7 +395,7 @@
   "settings.home_sections": "Startseiten-Bereiche",
   "settings.home_templates": "Vorlagen",
   "settings.home_tools": "Angeheftete / vorgeschlagene Werkzeuge",
-  "settings.offline_note": "Paperbat funktioniert vollständig offline ohne Konten, Analysen oder Telemetrie. Update-Prüfungen kontaktieren github.com/TargetZero1/paperbat nur auf Wunsch.",
+  "settings.offline_note": "Paperbat funktioniert vollständig offline ohne Konten, Analysen oder Telemetrie. Update-Prüfungen kontaktieren github.com/ShelyGanz/paperbat nur auf Wunsch.",
   "settings.print_dpi": "Standard-Druckqualität",
   "settings.print_margins": "Standard-Druckränder",
   "settings.recent_layout": "Layout letzter Dateien",

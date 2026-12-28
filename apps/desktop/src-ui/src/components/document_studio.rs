@@ -2604,6 +2604,46 @@ pub fn DocumentStudio(
         );
         let opts = web_sys::AddEventListenerOptions::new();
         opts.set_passive(false);
+        // WebKit on macOS reports trackpad pinches as gesture events, not as Ctrl+wheel.
+        let gesture_scale = |e: &web_sys::Event| {
+            js_sys::Reflect::get(e, &JsValue::from_str("scale"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32
+        };
+        let gesture_base = StoredValue::new(1.0_f32);
+        let gesture_start =
+            wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+                e.prevent_default();
+                gesture_base.try_set_value(visual_zoom.try_get_untracked().unwrap_or(1.0));
+            });
+        let gesture_change =
+            wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+                e.prevent_default();
+                if let Some(base) = gesture_base.try_get_value() {
+                    schedule_pinch_zoom(base * gesture_scale(&e));
+                }
+            });
+        for (name, cb) in [
+            ("gesturestart", &gesture_start),
+            ("gesturechange", &gesture_change),
+        ] {
+            let _ = win.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
+        }
+        let gesture_win = win.clone();
+        let gesture_handles = StoredValue::new_local((gesture_start, gesture_change));
+        on_cleanup(move || {
+            gesture_handles.with_value(|(start, change)| {
+                let _ = gesture_win.remove_event_listener_with_callback(
+                    "gesturestart",
+                    start.as_ref().unchecked_ref(),
+                );
+                let _ = gesture_win.remove_event_listener_with_callback(
+                    "gesturechange",
+                    change.as_ref().unchecked_ref(),
+                );
+            });
+        });
         let _ = win.add_event_listener_with_callback_and_add_event_listener_options(
             "wheel",
             wheel_cb.as_ref().unchecked_ref(),

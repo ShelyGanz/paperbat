@@ -395,7 +395,7 @@
   "settings.home_sections": "أقسام الشاشة الرئيسية",
   "settings.home_templates": "القوالب",
   "settings.home_tools": "الأدوات المثبتة / المقترحة",
-  "settings.offline_note": "يعمل Paperbat بالكامل دون اتصال دون حسابات أو تحليلات أو تتبع في الخلفية. فحص التحديثات يتصل فقط بـ github.com/TargetZero1/paperbat عند تفعيله.",
+  "settings.offline_note": "يعمل Paperbat بالكامل دون اتصال دون حسابات أو تحليلات أو تتبع في الخلفية. فحص التحديثات يتصل فقط بـ github.com/ShelyGanz/paperbat عند تفعيله.",
   "settings.print_dpi": "جودة الطباعة الافتراضية",
   "settings.print_margins": "هوامش الطباعة الافتراضية",
   "settings.recent_layout": "تخطيط الملفات الأخيرة",
