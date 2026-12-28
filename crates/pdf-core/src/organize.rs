@@ -1262,6 +1262,239 @@ pub fn reorder_and_transform(
     Ok(count)
 }
 
+/// Where inserted pages land in the base document.
+///
+/// Page numbers are 1-based and refer to the base document as it exists
+/// before the insertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InsertDestination {
+    /// Immediately before the given 1-based page.
+    BeforePage { page: u32 },
+    /// Immediately after the given 1-based page.
+    AfterPage { page: u32 },
+    /// Before the first page.
+    Start,
+    /// After the last page.
+    End,
+}
+
+impl InsertDestination {
+    /// Number of base pages that stay in front of the inserted pages
+    /// (`0..=total_pages`), or an error when the named page does not exist.
+    pub fn insert_after_count(&self, total_pages: u32) -> Result<u32> {
+        match *self {
+            Self::Start => Ok(0),
+            Self::End => Ok(total_pages),
+            Self::BeforePage { page } | Self::AfterPage { page } => {
+                if page == 0 || page > total_pages {
+                    return Err(PdfError::PageOutOfRange {
+                        page,
+                        total: total_pages,
+                    });
+                }
+                Ok(match self {
+                    Self::BeforePage { .. } => page - 1,
+                    _ => page,
+                })
+            }
+        }
+    }
+}
+
+/// One file whose pages are inserted, with an optional page selection.
+///
+/// `pages` uses the [`parse_page_ranges`] syntax (`"1,5-9,12"`; reversed
+/// ranges such as `"9-5"` keep their written order and duplicates are
+/// kept). `None` or a blank string selects every page in natural order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsertSource {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub pages: Option<String>,
+}
+
+impl InsertSource {
+    pub fn all_pages(path: PathBuf) -> Self {
+        Self { path, pages: None }
+    }
+}
+
+/// Name, size, and page count of a file that can be inserted from, so a
+/// caller can present it before committing to the insertion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsertFileInfo {
+    pub path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub page_count: u32,
+}
+
+fn next_insert_tmp(label: &str) -> PathBuf {
+    let seq = INSERT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("paperbat-{label}-{}-{seq}.pdf", std::process::id()))
+}
+
+/// Turn an insertable file (PDF, Word `.docx`, or image) into a PDF on disk.
+/// PDFs are used in place; converted files land in a temp file registered
+/// in `cleanup` for removal when the caller is done.
+fn materialize_insert_source(insert_path: &Path, cleanup: &mut TempCleanup) -> Result<PathBuf> {
+    let ext = insert_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "pdf" => Ok(insert_path.to_path_buf()),
+        "docx" => {
+            let tmp = next_insert_tmp("insert-docx");
+            cleanup.0.push(tmp.clone());
+            crate::convert::docx_to_pdf(insert_path, &tmp)?;
+            Ok(tmp)
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
+            let tmp = next_insert_tmp("insert-img");
+            cleanup.0.push(tmp.clone());
+            crate::convert::images_to_pdf(&[insert_path.to_path_buf()], &tmp)?;
+            Ok(tmp)
+        }
+        _ => Err(PdfError::InvalidInput(
+            "Unsupported file type. Choose a PDF, Word (.docx), or image (PNG, JPG, WebP, BMP)."
+                .into(),
+        )),
+    }
+}
+
+fn insert_source_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Read the name, size, and page count of an insertable file without
+/// modifying anything. Word and image files are converted to a temporary
+/// PDF to count their pages, exactly as an insertion would convert them.
+pub fn probe_insert_file(path: &Path) -> Result<InsertFileInfo> {
+    let size_bytes = std::fs::metadata(path)?.len();
+    let mut cleanup = TempCleanup(Vec::new());
+    let src_pdf = materialize_insert_source(path, &mut cleanup)?;
+    let page_count = crate::load::document(&src_pdf)?.get_pages().len() as u32;
+    if page_count == 0 {
+        return Err(PdfError::InvalidInput(format!(
+            "{} contains no pages to insert.",
+            insert_source_label(path)
+        )));
+    }
+    Ok(InsertFileInfo {
+        path: path.to_path_buf(),
+        name: insert_source_label(path),
+        size_bytes,
+        page_count,
+    })
+}
+
+/// Insert selected pages from one or more files into `base_pdf` at
+/// `destination`, writing the result to `output` and returning how many
+/// pages were inserted.
+///
+/// Sources contribute their selected pages in the order given, so the
+/// caller controls the final sequence by ordering `sources` and by the
+/// page selection inside each one. Every selection and the destination
+/// are validated before anything is written; a bad page selection names
+/// the file it belongs to.
+pub fn insert_pages_from_files(
+    base_pdf: &Path,
+    sources: &[InsertSource],
+    destination: InsertDestination,
+    output: &Path,
+) -> Result<u32> {
+    if sources.is_empty() {
+        return Err(PdfError::InvalidInput(
+            "Choose at least one file to insert pages from.".into(),
+        ));
+    }
+
+    let base_pages = crate::load::document(base_pdf)?.get_pages().len() as u32;
+    let insert_after = destination.insert_after_count(base_pages)?;
+
+    // Materialize and validate every source before writing any output.
+    let mut cleanup = TempCleanup(Vec::new());
+    let mut prepared: Vec<(PathBuf, Vec<u32>, bool)> = Vec::with_capacity(sources.len());
+    let mut inserted_total: u32 = 0;
+    for source in sources {
+        let label = insert_source_label(&source.path);
+        let src_pdf = materialize_insert_source(&source.path, &mut cleanup)
+            .map_err(|e| PdfError::InvalidInput(format!("{label}: {e}")))?;
+        let src_total = crate::load::document(&src_pdf)?.get_pages().len() as u32;
+        if src_total == 0 {
+            return Err(PdfError::InvalidInput(format!(
+                "{label} contains no pages to insert."
+            )));
+        }
+        let spec = source
+            .pages
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (selected, natural_order) = match spec {
+            None => ((1..=src_total).collect::<Vec<u32>>(), true),
+            Some(spec) => {
+                let selected = parse_page_ranges(spec, src_total).map_err(|e| {
+                    PdfError::InvalidInput(format!(
+                        "Invalid page selection \"{spec}\" for {label}: {e}"
+                    ))
+                })?;
+                let natural = selected.len() as u32 == src_total
+                    && selected.iter().copied().eq(1..=src_total);
+                (selected, natural)
+            }
+        };
+        inserted_total += selected.len() as u32;
+        prepared.push((src_pdf, selected, natural_order));
+    }
+
+    // Appending whole files in natural order is a plain merge, which keeps
+    // outlines, form fields, and destinations from every input intact.
+    if insert_after == base_pages && prepared.iter().all(|(_, _, natural)| *natural) {
+        let mut inputs = Vec::with_capacity(prepared.len() + 1);
+        inputs.push(base_pdf.to_path_buf());
+        inputs.extend(prepared.into_iter().map(|(pdf, _, _)| pdf));
+        merge_pdfs(&inputs, output)?;
+        return Ok(inserted_total);
+    }
+
+    let tmp_merged = next_insert_tmp("insert-merged");
+    cleanup.0.push(tmp_merged.clone());
+    let mut inputs = Vec::with_capacity(prepared.len() + 1);
+    inputs.push(base_pdf.to_path_buf());
+    inputs.extend(prepared.iter().map(|(pdf, _, _)| pdf.clone()));
+    merge_pdfs(&inputs, &tmp_merged)?;
+
+    let mut transforms = Vec::with_capacity((base_pages + inserted_total) as usize);
+    let mut push_page = |source_page: u32| {
+        transforms.push(PageTransform {
+            source_page,
+            rotate_delta: 0,
+        });
+    };
+    for p in 1..=insert_after {
+        push_page(p);
+    }
+    let mut offset = base_pages;
+    for (src_pdf, selected, _) in &prepared {
+        for p in selected {
+            push_page(offset + p);
+        }
+        offset += crate::load::document(src_pdf)?.get_pages().len() as u32;
+    }
+    for p in (insert_after + 1)..=base_pages {
+        push_page(p);
+    }
+    reorder_and_transform(&tmp_merged, &transforms, output)?;
+    Ok(inserted_total)
+}
+
 /// Insert all pages from a PDF, Word (.docx), or image (PNG/JPG/WebP/BMP) after the given
 /// 1-based page number (`0` prepends before page 1; values `>= total` append at the end).
 pub fn insert_file_pages_after(
@@ -1270,79 +1503,22 @@ pub fn insert_file_pages_after(
     after_page_1based: u32,
     output: &Path,
 ) -> Result<u32> {
-    let mut cleanup = TempCleanup(Vec::new());
-    let ext = insert_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let next_tmp = |label: &str| {
-        let seq = INSERT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("paperbat-{label}-{}-{seq}.pdf", std::process::id()))
-    };
-
-    let src_pdf: PathBuf = match ext.as_str() {
-        "pdf" => insert_path.to_path_buf(),
-        "docx" => {
-            let tmp = next_tmp("insert-docx");
-            cleanup.0.push(tmp.clone());
-            crate::convert::docx_to_pdf(insert_path, &tmp)?;
-            tmp
-        }
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
-            let tmp = next_tmp("insert-img");
-            cleanup.0.push(tmp.clone());
-            crate::convert::images_to_pdf(&[insert_path.to_path_buf()], &tmp)?;
-            tmp
-        }
-        _ => {
-            return Err(PdfError::InvalidInput(
-                "Unsupported file type. Choose a PDF, Word (.docx), or image (PNG, JPG, WebP, BMP)."
-                    .into(),
-            ));
-        }
-    };
-
     let base_pages = crate::load::document(base_pdf)?.get_pages().len() as u32;
-    let ins_pages = crate::load::document(&src_pdf)?.get_pages().len() as u32;
-    if ins_pages == 0 {
-        return Err(PdfError::InvalidInput(
-            "Selected file contains no pages to insert.".into(),
-        ));
-    }
-
-    let insert_after = after_page_1based.min(base_pages);
-    if insert_after == base_pages {
-        merge_pdfs(&[base_pdf.to_path_buf(), src_pdf], output)?;
+    let destination = if after_page_1based == 0 {
+        InsertDestination::Start
+    } else if after_page_1based >= base_pages {
+        InsertDestination::End
     } else {
-        let tmp_merged = next_tmp("insert-merged");
-        cleanup.0.push(tmp_merged.clone());
-        merge_pdfs(&[base_pdf.to_path_buf(), src_pdf], &tmp_merged)?;
-
-        let mut transforms = Vec::with_capacity((base_pages + ins_pages) as usize);
-        for p in 1..=insert_after {
-            transforms.push(PageTransform {
-                source_page: p,
-                rotate_delta: 0,
-            });
+        InsertDestination::AfterPage {
+            page: after_page_1based,
         }
-        for p in (base_pages + 1)..=(base_pages + ins_pages) {
-            transforms.push(PageTransform {
-                source_page: p,
-                rotate_delta: 0,
-            });
-        }
-        for p in (insert_after + 1)..=base_pages {
-            transforms.push(PageTransform {
-                source_page: p,
-                rotate_delta: 0,
-            });
-        }
-        reorder_and_transform(&tmp_merged, &transforms, output)?;
-    }
-
-    Ok(ins_pages)
+    };
+    insert_pages_from_files(
+        base_pdf,
+        &[InsertSource::all_pages(insert_path.to_path_buf())],
+        destination,
+        output,
+    )
 }
 
 pub fn rotate_pages(
@@ -1372,4 +1548,242 @@ pub fn rotate_pages(
         })
         .collect();
     reorder_and_transform(input, &transforms, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_pdf(name: &str, pages: u32) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("paperbat-organize-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join(name);
+        crate::convert::create_sample_pdf(&path, pages).expect("create sample pdf");
+        path
+    }
+
+    fn temp_out(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("paperbat-organize-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir.join(name)
+    }
+
+    /// "Page X of N" marker of every page, in document order.
+    fn page_markers(path: &Path) -> Vec<String> {
+        let total = crate::inspect::inspect_pdf(path)
+            .expect("inspect")
+            .page_count;
+        (1..=total)
+            .map(|p| {
+                let text = crate::inspect::extract_text(path, Some(&[p])).expect("extract");
+                text.lines()
+                    .find(|l| l.contains("Page "))
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches("Paperbat Sample - ")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn destination_insert_after_count_covers_every_position() {
+        assert_eq!(InsertDestination::Start.insert_after_count(5).unwrap(), 0);
+        assert_eq!(InsertDestination::End.insert_after_count(5).unwrap(), 5);
+        assert_eq!(
+            InsertDestination::BeforePage { page: 1 }
+                .insert_after_count(5)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            InsertDestination::BeforePage { page: 3 }
+                .insert_after_count(5)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            InsertDestination::AfterPage { page: 3 }
+                .insert_after_count(5)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            InsertDestination::AfterPage { page: 5 }
+                .insert_after_count(5)
+                .unwrap(),
+            5
+        );
+        assert!(
+            InsertDestination::BeforePage { page: 0 }
+                .insert_after_count(5)
+                .is_err()
+        );
+        assert!(
+            InsertDestination::AfterPage { page: 6 }
+                .insert_after_count(5)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn insert_selected_pages_from_multiple_files_before_a_page() {
+        let base = temp_pdf("multi_base.pdf", 3);
+        let first = temp_pdf("multi_first.pdf", 4);
+        let second = temp_pdf("multi_second.pdf", 2);
+        let out = temp_out("multi_out.pdf");
+
+        // Base pages 1, then first file pages 4 and 2 (written order kept),
+        // then second file page 1, then base pages 2-3.
+        let inserted = insert_pages_from_files(
+            &base,
+            &[
+                InsertSource {
+                    path: first,
+                    pages: Some("4,2".into()),
+                },
+                InsertSource {
+                    path: second,
+                    pages: Some("1".into()),
+                },
+            ],
+            InsertDestination::BeforePage { page: 2 },
+            &out,
+        )
+        .expect("insert");
+        assert_eq!(inserted, 3);
+        assert_eq!(
+            page_markers(&out),
+            vec![
+                "Page 1 of 3",
+                "Page 4 of 4",
+                "Page 2 of 4",
+                "Page 1 of 2",
+                "Page 2 of 3",
+                "Page 3 of 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_range_at_start_and_whole_file_at_end() {
+        let base = temp_pdf("pos_base.pdf", 2);
+        let extra = temp_pdf("pos_extra.pdf", 5);
+        let out_start = temp_out("pos_out_start.pdf");
+        let out_end = temp_out("pos_out_end.pdf");
+
+        let n = insert_pages_from_files(
+            &base,
+            &[InsertSource {
+                path: extra.clone(),
+                pages: Some("2-3".into()),
+            }],
+            InsertDestination::Start,
+            &out_start,
+        )
+        .expect("insert at start");
+        assert_eq!(n, 2);
+        assert_eq!(
+            page_markers(&out_start),
+            vec!["Page 2 of 5", "Page 3 of 5", "Page 1 of 2", "Page 2 of 2"]
+        );
+
+        let n = insert_pages_from_files(
+            &base,
+            &[InsertSource::all_pages(extra)],
+            InsertDestination::End,
+            &out_end,
+        )
+        .expect("insert at end");
+        assert_eq!(n, 5);
+        assert_eq!(
+            page_markers(&out_end),
+            vec![
+                "Page 1 of 2",
+                "Page 2 of 2",
+                "Page 1 of 5",
+                "Page 2 of 5",
+                "Page 3 of 5",
+                "Page 4 of 5",
+                "Page 5 of 5",
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_rejects_bad_selection_and_destination_without_writing() {
+        let base = temp_pdf("bad_base.pdf", 2);
+        let extra = temp_pdf("bad_extra.pdf", 3);
+        let out = temp_out("bad_out.pdf");
+        let _ = std::fs::remove_file(&out);
+
+        let err = insert_pages_from_files(
+            &base,
+            &[InsertSource {
+                path: extra.clone(),
+                pages: Some("2,9".into()),
+            }],
+            InsertDestination::End,
+            &out,
+        )
+        .expect_err("page 9 of 3 must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("bad_extra.pdf"), "error names the file: {msg}");
+        assert!(msg.contains("2,9"), "error quotes the selection: {msg}");
+        assert!(!out.exists(), "no output written on validation failure");
+
+        let err = insert_pages_from_files(
+            &base,
+            &[InsertSource::all_pages(extra)],
+            InsertDestination::AfterPage { page: 3 },
+            &out,
+        )
+        .expect_err("after page 3 of 2 must fail");
+        assert!(err.to_string().contains("out of range"), "{err}");
+        assert!(!out.exists());
+
+        assert!(insert_pages_from_files(&base, &[], InsertDestination::End, &out).is_err());
+    }
+
+    #[test]
+    fn probe_insert_file_reports_name_size_and_pages() {
+        let extra = temp_pdf("probe_extra.pdf", 4);
+        let info = probe_insert_file(&extra).expect("probe pdf");
+        assert_eq!(info.name, "probe_extra.pdf");
+        assert_eq!(info.page_count, 4);
+        assert!(info.size_bytes > 0);
+
+        let bogus = temp_out("probe_notes.txt");
+        std::fs::write(&bogus, b"hello").expect("write txt");
+        assert!(probe_insert_file(&bogus).is_err());
+    }
+
+    #[test]
+    fn insert_dtos_keep_their_wire_shape() {
+        // The desktop UI mirrors these types; the JSON shape is the contract.
+        let dest = serde_json::to_string(&InsertDestination::AfterPage { page: 3 }).unwrap();
+        assert_eq!(dest, r#"{"kind":"after_page","page":3}"#);
+        let dest = serde_json::to_string(&InsertDestination::Start).unwrap();
+        assert_eq!(dest, r#"{"kind":"start"}"#);
+        let source: InsertSource =
+            serde_json::from_str(r#"{"path":"/tmp/a.pdf","pages":"1,3"}"#).unwrap();
+        assert_eq!(source.pages.as_deref(), Some("1,3"));
+        let source: InsertSource = serde_json::from_str(r#"{"path":"/tmp/a.pdf"}"#).unwrap();
+        assert_eq!(source.pages, None);
+    }
+
+    #[test]
+    fn legacy_insert_file_pages_after_keeps_clamping() {
+        let base = temp_pdf("legacy_base.pdf", 2);
+        let extra = temp_pdf("legacy_extra.pdf", 1);
+        let out = temp_out("legacy_out.pdf");
+        let n = insert_file_pages_after(&base, &extra, 99, &out).expect("clamped append");
+        assert_eq!(n, 1);
+        assert_eq!(
+            page_markers(&out),
+            vec!["Page 1 of 2", "Page 2 of 2", "Page 1 of 1"]
+        );
+    }
 }

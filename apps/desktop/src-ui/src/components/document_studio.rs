@@ -1,5 +1,8 @@
 use crate::components::cert_sign_modal::{Appearance, CertSignChoice, CertSignModal};
+use crate::components::insert_pages_dialog::InsertPagesDialog;
 use crate::components::organize_grid_view::OrganizeGridView;
+use crate::components::page_context_menu::{PageContextMenu, PageMenuItem, PageMenuState};
+use crate::components::page_drag::{DragAxis, PageDrag, apply_slot_move};
 use crate::components::signature_modal::SignatureModal;
 use crate::i18n::use_i18n;
 use crate::icons::*;
@@ -13,6 +16,19 @@ use crate::types::{OpenTab, OrganizeGridItem, StatusKind};
 use leptos::prelude::*;
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
+
+/// True when an OCR language value (possibly compound, e.g. `ara+eng`) targets
+/// an Arabic-script language served by the PP-OCR model pack.
+fn ocr_lang_needs_ppocr(lang: &str) -> bool {
+    lang.split('+').any(|part| {
+        let base = part.trim().to_ascii_lowercase();
+        let base = base.split('-').next().unwrap_or("");
+        matches!(
+            base,
+            "ara" | "fas" | "per" | "urd" | "ckb" | "ar" | "fa" | "ur"
+        )
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StudioToolId {
@@ -570,6 +586,10 @@ struct DragInteraction {
 const RENDER_WINDOW_RADIUS: usize = 5;
 /// Radius of retained page images around the current page (eviction hysteresis).
 const RENDER_KEEP_RADIUS: usize = 10;
+/// Pixel budget across retained page bitmaps (~192 MB decoded RGBA) so HiDPI
+/// zoomed pages cannot exceed the memory bound while normal 2x reading keeps
+/// the full sliding window.
+const MAX_RETAINED_RENDER_PIXELS: u64 = 48_000_000;
 
 // Half-open window [start, end) around anchor_pos within the unique page list.
 fn render_window_bounds(len: usize, anchor_pos: usize, radius: usize) -> (usize, usize) {
@@ -642,6 +662,54 @@ fn css_font_family(family: &str) -> &'static str {
         "serif" => "'Times New Roman', Times, Georgia, serif",
         "mono" => "'Courier New', Courier, monospace",
         _ => "Helvetica, Arial, sans-serif",
+    }
+}
+
+/// Clamp device pixel ratio to 2.0 so HiDPI / Retina displays render crisp PDF
+/// glyphs (especially fine Persian/Arabic strokes and dots) while keeping memory bounded.
+fn viewer_dpr() -> f32 {
+    web_sys::window()
+        .map(|w| w.device_pixel_ratio() as f32)
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(1.0)
+        .clamp(1.0, 2.0)
+}
+
+fn retained_pixels_total(map: &HashMap<u32, tauri_api::RenderedPage>) -> u64 {
+    map.values()
+        .map(|img| u64::from(img.width) * u64::from(img.height))
+        .sum()
+}
+
+/// Evict retained pages farthest from `anchor_pos` until total retained pixels
+/// fit within `max_pixels`, always keeping at least the active `anchor_src` page.
+fn evict_excess_retained_pages(
+    map: &mut HashMap<u32, tauri_api::RenderedPage>,
+    unique_pages: &[u32],
+    anchor_pos: usize,
+    anchor_src: u32,
+    max_pixels: u64,
+) {
+    let mut total = retained_pixels_total(map);
+    while total > max_pixels && map.len() > 1 {
+        let Some((&farthest_page, _)) = map
+            .iter()
+            .filter(|&(&page, _)| page != anchor_src)
+            .max_by_key(|&(&page, _)| {
+                unique_pages
+                    .iter()
+                    .position(|&p| p == page)
+                    .map(|pos| pos.abs_diff(anchor_pos))
+                    .unwrap_or(usize::MAX)
+            })
+        else {
+            break;
+        };
+        if let Some(removed) = map.remove(&farthest_page) {
+            total = total.saturating_sub(u64::from(removed.width) * u64::from(removed.height));
+        } else {
+            break;
+        }
     }
 }
 
@@ -770,6 +838,22 @@ pub fn DocumentStudio(
     let (right_tab, set_right_tab) = signal::<Option<RightDrawerTab>>(None);
     let (invert_page_dark, set_invert_page_dark) = signal(false);
     let (organize_grid_open, set_organize_grid_open) = signal(false);
+    // Insert-pages dialog: opened from the toolbar tool and the organize
+    // grid, remembering the page it was opened from as the default
+    // destination.
+    let (insert_dialog_open, set_insert_dialog_open) = signal(false);
+    let (insert_initial_after, set_insert_initial_after) = signal::<u32>(1);
+    let insert_dialog_busy = RwSignal::new(false);
+    // Pointer drag state for the thumbnail drawer, plus the organize
+    // grid's drag mirror so Escape can cancel a drag before closing.
+    let thumb_drag = PageDrag::new("thumb", DragAxis::Vertical, ".thumb-list");
+    let grid_drag_active = RwSignal::new(false);
+    let grid_drag_cancel = RwSignal::new(0u32);
+    // Right-click menu on thumbnail cards, plus the organize grid's menu
+    // mirror so Escape closes an open menu before anything else.
+    let thumb_menu = RwSignal::new(None::<PageMenuState>);
+    let grid_menu_open = RwSignal::new(false);
+    let grid_menu_cancel = RwSignal::new(0u32);
     let (presentation_mode, set_presentation_mode) = signal(false);
 
     // Resizable left & right drawer widths (persisted in localStorage, double-click handle to reset)
@@ -994,6 +1078,11 @@ pub fn DocumentStudio(
     let (ocr_dpi, set_ocr_dpi) = signal::<u32>(220);
     let (ocr_force, set_ocr_force) = signal(false);
     let (ocr_progress, set_ocr_progress) = signal::<Option<(u32, u32, String)>>(None);
+    // PP-OCR Arabic-script model pack download state.
+    let (ppocr_downloading, set_ppocr_downloading) = signal(false);
+    let (ppocr_dl_progress, set_ppocr_dl_progress) =
+        signal::<Option<tauri_api::OcrModelsProgress>>(None);
+    let (ppocr_dl_error, set_ppocr_dl_error) = signal::<Option<String>>(None);
 
     Effect::new(move |_| {
         if active_tool.get() == Some(StudioToolId::Ocr) && ocr_status_info.with_untracked(Option::is_none) {
@@ -1019,6 +1108,53 @@ pub fn DocumentStudio(
             }
         });
     });
+
+    Effect::new(move |_| {
+        tauri_api::listen_ocr_models_progress(move |progress| {
+            let _ = set_ppocr_dl_progress.try_set(Some(progress));
+        });
+    });
+
+    let handle_download_ppocr = move |_| {
+        if ppocr_downloading.get_untracked() {
+            return;
+        }
+        set_ppocr_downloading.set(true);
+        set_ppocr_dl_error.set(None);
+        set_ppocr_dl_progress.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::download_ppocr_pack().await {
+                Ok(_) => {
+                    // Refresh the full OCR status so the engine list, the
+                    // language presets, and the pack state all reflect the pack.
+                    if let Ok(st) = tauri_api::ocr_status().await {
+                        set_ocr_status_info.try_set(Some(st));
+                    }
+                }
+                Err(err) if err == "cancelled" => {
+                    set_ppocr_dl_error.try_set(Some(i18n.t(
+                        "studio.ocr.pack_cancelled",
+                        "Model pack download cancelled.",
+                    )));
+                }
+                Err(err) => {
+                    set_ppocr_dl_error.try_set(Some(i18n.tf(
+                        "studio.ocr.pack_error",
+                        "Model pack download failed: {error}",
+                        &[("error", &err)],
+                    )));
+                }
+            }
+            let _ = set_ppocr_dl_progress.try_set(None);
+            let _ = set_ppocr_downloading.try_set(false);
+        });
+    };
+
+    let handle_cancel_ppocr = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = tauri_api::cancel_ppocr_download().await;
+        });
+    };
 
     let handle_run_ocr = move |_| {
         let path = tab.with_untracked(|t| t.meta.file_path.clone());
@@ -1454,7 +1590,9 @@ pub fn DocumentStudio(
         });
     });
 
-    let open_print_modal = move || {
+    // `preset_pages` opens the dialog on a custom range of source pages
+    // (print this page / the selected pages from a context menu).
+    let open_print_modal_preset = move |preset_pages: Option<Vec<u32>>| {
         let total = pages.with_untracked(Vec::len).max(1);
         let view_rect = viewer_ref
             .get_untracked()
@@ -1495,17 +1633,32 @@ pub fn DocumentStudio(
         set_print_current_view_rect.set(view_rect);
         set_print_current_view_page.set(current_source_page.get_untracked());
         set_print_current_view_rot.set(current_rotate_delta.get_untracked());
-        set_print_page_range.set(if total == 1 {
-            "1".to_string()
-        } else {
-            format!("1-{total}")
-        });
+        match preset_pages.filter(|list| !list.is_empty()) {
+            Some(list) => {
+                set_print_page_scope.set("range".to_string());
+                set_print_page_range.set(
+                    list.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+            None => {
+                set_print_page_range.set(if total == 1 {
+                    "1".to_string()
+                } else {
+                    format!("1-{total}")
+                });
+            }
+        }
         set_print_preview_idx.set(0);
         set_print_preview_url.set(None);
         set_print_sheet_pages.set(Vec::new());
         set_print_modal_open.set(true);
         refresh_printers();
     };
+
+    let open_print_modal = move || open_print_modal_preset(None);
 
     let load_signatures = move || {
         let path = tab.with_untracked(|t| t.meta.file_path.clone());
@@ -1593,6 +1746,18 @@ pub fn DocumentStudio(
         set_dirty_order.set(true);
     };
 
+    // Drop a thumbnail card into a slot between pages (drag reorder).
+    let drop_thumb_card = move |source: usize, slot: usize| {
+        let mut moved_to = None;
+        set_pages.update(|list| {
+            moved_to = apply_slot_move(list, source, slot);
+        });
+        if let Some(target) = moved_to {
+            set_active_index.set(target);
+            set_dirty_order.set(true);
+        }
+    };
+
     let delete_page = move |idx: usize| {
         let len = pages.with_untracked(Vec::len);
         if len <= 1 {
@@ -1609,6 +1774,46 @@ pub fn DocumentStudio(
                 *c = max_idx;
             }
         });
+        set_dirty_order.set(true);
+    };
+
+    // Local page operations for the thumbnail context menu; like the
+    // drawer buttons they edit the page list and mark the order dirty.
+    let rotate_page_by = move |idx: usize, delta: i32| {
+        set_pages.update(|list| {
+            if let Some(p) = list.get_mut(idx) {
+                p.rotate_delta = (p.rotate_delta + delta).rem_euclid(360);
+            }
+        });
+        set_dirty_order.set(true);
+    };
+
+    let duplicate_page = move |idx: usize| {
+        let stamp = js_sys::Date::now() as u64;
+        let rand_part = (js_sys::Math::random() * 1_000_000.0) as u32;
+        set_pages.update(|list| {
+            if let Some(item) = list.get(idx).cloned() {
+                let copy = OrganizeGridItem {
+                    id: format!("{}-dup-{stamp}-{rand_part}", item.id),
+                    source_page: item.source_page,
+                    rotate_delta: item.rotate_delta,
+                };
+                list.insert(idx + 1, copy);
+            }
+        });
+        set_dirty_order.set(true);
+    };
+
+    let move_page_to = move |idx: usize, target: usize| {
+        let len = pages.with_untracked(Vec::len);
+        if idx >= len || target >= len || idx == target {
+            return;
+        }
+        set_pages.update(|list| {
+            let item = list.remove(idx);
+            list.insert(target, item);
+        });
+        set_active_index.set(target);
         set_dirty_order.set(true);
     };
 
@@ -1748,38 +1953,8 @@ pub fn DocumentStudio(
                         });
                     }
                     StudioToolId::InsertFromFile => {
-                        let path = current.meta.file_path.clone();
-                        let after = current_source_page.get_untracked();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let Some(src_file) = tauri_api::pick_insertable_file().await else {
-                                return;
-                            };
-                            set_busy.try_set(true);
-                            match tauri_api::create_temp_output("insert_file").await {
-                                Ok(out) => {
-                                    match tauri_api::insert_file_pages(
-                                        &path, &src_file, after, &out,
-                                    )
-                                    .await
-                                    {
-                                        Ok(count) => on_apply_edit.run((
-                                            out,
-                                            i18n.tf(
-                                                "studio.status.file_inserted",
-                                                "Inserted {count} page(s) after page {page}",
-                                                &[
-                                                    ("count", &count.to_string()),
-                                                    ("page", &after.to_string()),
-                                                ],
-                                            ),
-                                        )),
-                                        Err(err) => on_status.run((StatusKind::Err, err)),
-                                    }
-                                }
-                                Err(err) => on_status.run((StatusKind::Err, err)),
-                            }
-                            set_busy.try_set(false);
-                        });
+                        set_insert_initial_after.set(current_source_page.get_untracked());
+                        set_insert_dialog_open.set(true);
                     }
                     StudioToolId::ScanPage => {
                         let path = current.meta.file_path.clone();
@@ -1943,7 +2118,7 @@ pub fn DocumentStudio(
     Effect::new(move |_| {
         let path = tab.with(|t| t.meta.file_path.clone());
         let page_nums: Vec<u32> = pages.with(|list| list.iter().map(|p| p.source_page).collect());
-        let scale = zoom.get();
+        let scale = (zoom.get() * viewer_dpr()).clamp(0.15, 6.0);
         // Tracked on purpose: scrolling to another page must reprioritize.
         let anchor_idx = active_index.get();
         let my_gen = render_gen.get_value().wrapping_add(1);
@@ -1981,6 +2156,13 @@ pub fn DocumentStudio(
         };
         set_rendered_pages.update(|map| {
             map.retain(|&page, _| keep_rendered_page(&unique_pages, anchor_pos, keep_radius, page));
+            evict_excess_retained_pages(
+                map,
+                &unique_pages,
+                anchor_pos,
+                anchor_src,
+                MAX_RETAINED_RENDER_PIXELS,
+            );
         });
 
         let order: Vec<u32> = render_window_order(&unique_pages, anchor_pos, RENDER_WINDOW_RADIUS)
@@ -1992,17 +2174,37 @@ pub fn DocumentStudio(
         set_loading_page.set(order.first() == Some(&anchor_src));
 
         wasm_bindgen_futures::spawn_local(async move {
+            let mut last_page_pixels: u64 = 0;
             for pnum in order {
                 if render_gen.try_get_value() != Some(my_gen) {
                     return;
+                }
+                // At high HiDPI zoom, stop preloading farther pages once another
+                // page would exceed the retained pixel budget (center-out order
+                // guarantees closer pages are already cached).
+                if pnum != anchor_src && last_page_pixels > 0 {
+                    let cur_pixels = rendered_pages
+                        .try_with_untracked(retained_pixels_total)
+                        .unwrap_or(0);
+                    if cur_pixels.saturating_add(last_page_pixels) > MAX_RETAINED_RENDER_PIXELS {
+                        break;
+                    }
                 }
                 match tauri_api::render_page(&path, pnum, scale).await {
                     Ok(res) => {
                         if render_gen.try_get_value() != Some(my_gen) {
                             return;
                         }
+                        last_page_pixels = u64::from(res.width) * u64::from(res.height);
                         set_rendered_pages.try_update(|map| {
                             map.insert(pnum, res);
+                            evict_excess_retained_pages(
+                                map,
+                                &unique_pages,
+                                anchor_pos,
+                                anchor_src,
+                                MAX_RETAINED_RENDER_PIXELS,
+                            );
                         });
                         if pnum == anchor_src {
                             set_loading_page.try_set(false);
@@ -2088,7 +2290,7 @@ pub fn DocumentStudio(
                 {
                     continue;
                 }
-                if let Ok(t) = tauri_api::render_page(&path, p, 0.34).await {
+                if let Ok(t) = tauri_api::render_page(&path, p, (0.34 * viewer_dpr()).clamp(0.34, 1.0)).await {
                     if thumb_gen.try_get_value() != Some(my_gen) {
                         return;
                     }
@@ -2394,6 +2596,30 @@ pub fn DocumentStudio(
                 return;
             }
             if key == "Escape" {
+                // An open page context menu closes before anything else.
+                if thumb_menu.get_untracked().is_some() {
+                    thumb_menu.set(None);
+                    return;
+                }
+                if grid_menu_open.get_untracked() {
+                    grid_menu_cancel.update(|n| *n = n.wrapping_add(1));
+                    return;
+                }
+                // A moving page drag is cancelled before anything closes.
+                if thumb_drag.is_active() {
+                    thumb_drag.cancel();
+                    return;
+                }
+                if grid_drag_active.get_untracked() {
+                    grid_drag_cancel.update(|n| *n = n.wrapping_add(1));
+                    return;
+                }
+                if insert_dialog_open.get_untracked() {
+                    if !insert_dialog_busy.get_untracked() {
+                        set_insert_dialog_open.set(false);
+                    }
+                    return;
+                }
                 // The certificate dialog closes itself and keeps the placed box.
                 if cert_modal_open.get_untracked() {
                     return;
@@ -2612,18 +2838,20 @@ pub fn DocumentStudio(
                 .unwrap_or(1.0) as f32
         };
         let gesture_base = StoredValue::new(1.0_f32);
-        let gesture_start =
-            wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+        let gesture_start = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |e: web_sys::Event| {
                 e.prevent_default();
                 gesture_base.try_set_value(visual_zoom.try_get_untracked().unwrap_or(1.0));
-            });
-        let gesture_change =
-            wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+            },
+        );
+        let gesture_change = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |e: web_sys::Event| {
                 e.prevent_default();
                 if let Some(base) = gesture_base.try_get_value() {
                     schedule_pinch_zoom(base * gesture_scale(&e));
                 }
-            });
+            },
+        );
         for (name, cb) in [
             ("gesturestart", &gesture_start),
             ("gesturechange", &gesture_change),
@@ -3208,35 +3436,8 @@ pub fn DocumentStudio(
     };
 
     let handle_insert_from_file = move |after_page_1_based: u32| {
-        let path = tab.with_untracked(|t| t.meta.file_path.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let Some(src_file) = tauri_api::pick_insertable_file().await else {
-                return;
-            };
-            set_busy.try_set(true);
-            match tauri_api::create_temp_output("insert_file").await {
-                Ok(out) => {
-                    match tauri_api::insert_file_pages(&path, &src_file, after_page_1_based, &out)
-                        .await
-                    {
-                        Ok(count) => on_apply_edit.run((
-                            out,
-                            i18n.tf(
-                                "studio.status.file_inserted",
-                                "Inserted {count} page(s) after page {page}",
-                                &[
-                                    ("count", &count.to_string()),
-                                    ("page", &after_page_1_based.to_string()),
-                                ],
-                            ),
-                        )),
-                        Err(err) => on_status.run((StatusKind::Err, err)),
-                    }
-                }
-                Err(err) => on_status.run((StatusKind::Err, err)),
-            }
-            set_busy.try_set(false);
-        });
+        set_insert_initial_after.set(after_page_1_based);
+        set_insert_dialog_open.set(true);
     };
 
     let handle_scan_insert_page = move |after_page_1_based: u32| {
@@ -3300,6 +3501,123 @@ pub fn DocumentStudio(
             }
             set_busy.try_set(false);
         });
+    };
+
+    // Right-click menu for one thumbnail card. Insert, extract, and print
+    // act on the saved file through the existing handlers; delete,
+    // duplicate, rotate, and move edit the local page list like the
+    // drawer buttons do.
+    let open_thumb_menu = move |idx: usize, x: f64, y: f64| {
+        let list = pages.get_untracked();
+        let Some(item) = list.get(idx) else {
+            return;
+        };
+        let total = list.len();
+        let source_page = item.source_page;
+        let is_busy = busy.get_untracked();
+        let after = idx as u32;
+        set_active_index.set(idx);
+
+        let items = vec![
+            PageMenuItem::new(
+                i18n.t("org.menu_insert_blank_before", "Insert blank page before"),
+                Callback::new(move |_| handle_insert_blank_page(after)),
+            )
+            .icon(IC_PLUS)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.menu_insert_blank_after", "Insert blank page after"),
+                Callback::new(move |_| handle_insert_blank_page(after + 1)),
+            )
+            .icon(IC_PLUS)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t(
+                    "org.menu_insert_file_before",
+                    "Insert pages from file before...",
+                ),
+                Callback::new(move |_| handle_insert_from_file(after)),
+            )
+            .icon(IC_FILE_PLUS)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t(
+                    "org.menu_insert_file_after",
+                    "Insert pages from file after...",
+                ),
+                Callback::new(move |_| handle_insert_from_file(after + 1)),
+            )
+            .icon(IC_FILE_PLUS)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.menu_scan_before", "Scan page before"),
+                Callback::new(move |_| handle_scan_insert_page(after)),
+            )
+            .icon(IC_SCANNER)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.menu_scan_after", "Scan page after"),
+                Callback::new(move |_| handle_scan_insert_page(after + 1)),
+            )
+            .icon(IC_SCANNER)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.del_page", "Delete page"),
+                Callback::new(move |_| delete_page(idx)),
+            )
+            .icon(IC_TRASH)
+            .danger()
+            .separator_before()
+            .disabled(is_busy || total <= 1),
+            PageMenuItem::new(
+                i18n.t("org.menu_extract_page", "Extract page..."),
+                Callback::new(move |_| handle_extract_selected(vec![source_page])),
+            )
+            .icon(IC_EXPORT)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.dup_page", "Duplicate page"),
+                Callback::new(move |_| duplicate_page(idx)),
+            )
+            .icon(IC_COPY)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.rotate_left", "Rotate Left"),
+                Callback::new(move |_| rotate_page_by(idx, -90)),
+            )
+            .icon(IC_ROTATE_CCW)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.rotate_right", "Rotate Right"),
+                Callback::new(move |_| rotate_page_by(idx, 90)),
+            )
+            .icon(IC_ROTATE_CW)
+            .disabled(is_busy),
+            PageMenuItem::new(
+                i18n.t("org.menu_move_to_start", "Move to start"),
+                Callback::new(move |_| move_page_to(idx, 0)),
+            )
+            .icon(IC_CHEVRON_UP)
+            .disabled(is_busy || idx == 0),
+            PageMenuItem::new(
+                i18n.t("org.menu_move_to_end", "Move to end"),
+                Callback::new(move |_| move_page_to(idx, total - 1)),
+            )
+            .icon(IC_CHEVRON_DOWN)
+            .disabled(is_busy || idx + 1 >= total),
+            PageMenuItem::new(
+                i18n.t("org.menu_print_page", "Print page..."),
+                Callback::new(move |_| open_print_modal_preset(Some(vec![source_page]))),
+            )
+            .icon(IC_PRINT)
+            .separator_before(),
+            PageMenuItem::new(
+                i18n.t("org.menu_properties", "Document properties..."),
+                Callback::new(move |_| set_right_tab.set(Some(RightDrawerTab::Metadata))),
+            )
+            .icon(IC_INFO),
+        ];
+        thumb_menu.set(Some(PageMenuState { x, y, items }));
     };
 
     let handle_merge = move |_| {
@@ -5279,6 +5597,7 @@ pub fn DocumentStudio(
                                         >
                                             <option value="auto">{move || i18n.t("studio.ocr.engine_auto", "Auto (recommended)")}</option>
                                             <option value="ocrs">{move || i18n.t("studio.ocr.engine_ocrs", "Built-in (ocrs, Western Latin)")}</option>
+                                            <option value="ppocr">{move || i18n.t("studio.ocr.engine_ppocr", "Built-in (PP-OCR, Arabic script)")}</option>
                                             <option value="tesseract">{move || i18n.t("studio.ocr.engine_tesseract", "Tesseract OCR")}</option>
                                             <option value="windows">{move || i18n.t("studio.ocr.engine_windows", "Windows OCR")}</option>
                                         </select>
@@ -5318,6 +5637,142 @@ pub fn DocumentStudio(
                                             }}
                                         </datalist>
                                     </div>
+                                    <Show when=move || {
+                                        ocr_engine.get() == "ppocr"
+                                            || (ocr_engine.get() == "auto"
+                                                && ocr_lang_needs_ppocr(&ocr_lang.get()))
+                                    }>
+                                        <div style="border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px">
+                                            {move || {
+                                                let pack = ocr_status_info
+                                                    .get()
+                                                    .map(|st| st.ppocr_pack);
+                                                let downloading = ppocr_downloading.get();
+                                                let size_label = pack
+                                                    .as_ref()
+                                                    .map(|p| p.total_bytes)
+                                                    .filter(|b| *b > 0)
+                                                    .map(|b| {
+                                                        format!("{:.1} MB", b as f64 / 1_048_576.0)
+                                                    })
+                                                    .unwrap_or_else(|| "13.2 MB".to_string());
+                                                if downloading {
+                                                    let (file, pct) = ppocr_dl_progress
+                                                        .get()
+                                                        .map(|p| {
+                                                            let pct = if p.total > 0 {
+                                                                (p.downloaded as f64
+                                                                    / p.total as f64
+                                                                    * 100.0)
+                                                                    .round()
+                                                                    as u32
+                                                            } else {
+                                                                0
+                                                            };
+                                                            (p.file, pct.min(100))
+                                                        })
+                                                        .unwrap_or_default();
+                                                    view! {
+                                                        <div style="font-size:11.5px;color:var(--blue)">
+                                                            {i18n.tf(
+                                                                "studio.ocr.pack_downloading",
+                                                                "Downloading model pack: {file} ({pct}%)...",
+                                                                &[
+                                                                    ("file", &file),
+                                                                    ("pct", &pct.to_string()),
+                                                                ],
+                                                            )}
+                                                        </div>
+                                                        <div style="height:6px;border-radius:3px;background:var(--border);overflow:hidden">
+                                                            <div style=format!(
+                                                                "height:100%;width:{pct}%;background:var(--blue)"
+                                                            )></div>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=handle_cancel_ppocr
+                                                        >
+                                                            {i18n.t("studio.ocr.pack_cancel", "Cancel download")}
+                                                        </button>
+                                                    }
+                                                    .into_any()
+                                                } else if pack.as_ref().is_some_and(|p| p.verified) {
+                                                    view! {
+                                                        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35">
+                                                            {i18n.t(
+                                                                "studio.ocr.pack_installed_verified",
+                                                                "Arabic-script model pack is installed and verified.",
+                                                            )}
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=handle_download_ppocr
+                                                        >
+                                                            {i18n.t(
+                                                                "studio.ocr.pack_redownload",
+                                                                "Re-download / update model pack",
+                                                            )}
+                                                        </button>
+                                                    }
+                                                    .into_any()
+                                                } else {
+                                                    let installed = pack
+                                                        .as_ref()
+                                                        .is_some_and(|p| p.installed);
+                                                    view! {
+                                                        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35">
+                                                            {if installed {
+                                                                i18n.t(
+                                                                    "studio.ocr.pack_installed_unverified",
+                                                                    "The Arabic-script model pack is present but incomplete or not verified. Download it again to repair it.",
+                                                                )
+                                                            } else {
+                                                                i18n.t(
+                                                                    "studio.ocr.pack_missing",
+                                                                    "Arabic, Persian, Urdu, and Kurdish Sorani OCR use a downloadable model pack. It is stored on this device and works offline afterwards.",
+                                                                )
+                                                            }}
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-primary"
+                                                            on:click=handle_download_ppocr
+                                                        >
+                                                            {i18n.tf(
+                                                                "studio.ocr.pack_download",
+                                                                "Download model pack (~{size})",
+                                                                &[("size", &size_label)],
+                                                            )}
+                                                        </button>
+                                                    }
+                                                    .into_any()
+                                                }
+                                            }}
+                                            <Show when=move || ppocr_dl_error.get().is_some()>
+                                                <div style="font-size:11.5px;color:var(--danger);line-height:1.35">
+                                                    {move || ppocr_dl_error.get().unwrap_or_default()}
+                                                </div>
+                                            </Show>
+                                            {move || {
+                                                ocr_status_info
+                                                    .get()
+                                                    .and_then(|st| st.ppocr_pack.models_dir)
+                                                    .map(|dir| {
+                                                        view! {
+                                                            <div style="font-size:10.5px;color:var(--text-muted);word-break:break-all">
+                                                                {i18n.tf(
+                                                                    "studio.ocr.pack_dir",
+                                                                    "Models folder: {dir}",
+                                                                    &[("dir", &dir)],
+                                                                )}
+                                                            </div>
+                                                        }
+                                                    })
+                                            }}
+                                        </div>
+                                    </Show>
                                     <div>
                                         <label>{move || i18n.t("studio.ocr.scope", "Pages")}</label>
                                         <select
@@ -5381,7 +5836,14 @@ pub fn DocumentStudio(
                                     <button
                                         type="button"
                                         class="btn btn-primary"
-                                        disabled=move || busy.get() || ocr_status_info.get().is_some_and(|s| !s.available)
+                                        disabled=move || {
+                                            busy.get()
+                                                || ocr_status_info.get().is_some_and(|s| !s.available)
+                                                || (ocr_engine.get() == "ppocr"
+                                                    && ocr_status_info
+                                                        .get()
+                                                        .is_some_and(|s| !s.ppocr_pack.installed))
+                                        }
                                         on:click=handle_run_ocr
                                     >
                                         {svg_icon(IC_SEARCH, 13, "currentColor")}
@@ -7150,14 +7612,67 @@ pub fn DocumentStudio(
                                             let rot = p.rotate_delta;
                                             view! {
                                                 <div
-                                                    class=move || if active_index.get() == idx { "thumb-card active" } else { "thumb-card" }
-                                                    on:click=move |_| scroll_to_page(idx)
+                                                    class=move || {
+                                                        let mut cls = String::from("thumb-card");
+                                                        if active_index.get() == idx {
+                                                            cls.push_str(" active");
+                                                        }
+                                                        if thumb_drag.source() == Some(idx) {
+                                                            cls.push_str(" dragging");
+                                                        }
+                                                        if thumb_drag.drop_before(idx) {
+                                                            cls.push_str(" drop-before");
+                                                        }
+                                                        if thumb_drag.drop_after_last(idx, total) {
+                                                            cls.push_str(" drop-after");
+                                                        }
+                                                        cls
+                                                    }
+                                                    style=move || {
+                                                        if thumb_drag.source() == Some(idx) {
+                                                            let (dx, dy) = thumb_drag.offset();
+                                                            format!("transform:translate({dx}px,{dy}px)")
+                                                        } else {
+                                                            String::new()
+                                                        }
+                                                    }
+                                                    data-page-drag=format!("thumb:{idx}")
+                                                    on:pointerdown=move |ev: leptos::ev::PointerEvent| {
+                                                        thumb_drag.pointer_down(&ev, idx, !busy.get_untracked());
+                                                    }
+                                                    on:pointermove=move |ev: leptos::ev::PointerEvent| {
+                                                        thumb_drag.pointer_move(&ev);
+                                                    }
+                                                    on:pointerup=move |ev: leptos::ev::PointerEvent| {
+                                                        if let Some((source, slot)) = thumb_drag.pointer_up(&ev) {
+                                                            drop_thumb_card(source, slot);
+                                                        }
+                                                    }
+                                                    on:pointercancel=move |ev: leptos::ev::PointerEvent| {
+                                                        thumb_drag.pointer_cancel(&ev);
+                                                    }
+                                                    on:click=move |_| {
+                                                        if thumb_drag.take_suppress_click() {
+                                                            return;
+                                                        }
+                                                        scroll_to_page(idx);
+                                                    }
+                                                    on:contextmenu=move |ev: leptos::ev::MouseEvent| {
+                                                        ev.prevent_default();
+                                                        ev.stop_propagation();
+                                                        open_thumb_menu(
+                                                            idx,
+                                                            ev.client_x() as f64,
+                                                            ev.client_y() as f64,
+                                                        );
+                                                    }
                                                 >
                                                     <div class="thumb-preview">
                                                         {move || {
                                                             if let Some(url) = thumbnails.with(|m| m.get(&src_page).cloned()) {
                                                                 view! {
                                                                     <img
+                                                                        draggable="false"
                                                                         src=url
                                                                         alt=format!("Page {src_page}")
                                                                         style=format!("transform:rotate({rot}deg)")
@@ -7834,8 +8349,43 @@ pub fn DocumentStudio(
                     on_extract_selected=Callback::new(move |nums: Vec<u32>| {
                         handle_extract_selected(nums);
                     })
+                    on_print_pages=Callback::new(move |nums: Vec<u32>| {
+                        open_print_modal_preset(Some(nums));
+                    })
+                    on_open_properties=Callback::new(move |_| {
+                        set_organize_grid_open.set(false);
+                        set_right_tab.set(Some(RightDrawerTab::Metadata));
+                    })
                     on_save=Callback::new(move |_| handle_save_organized_live())
                     on_close=Callback::new(move |_| set_organize_grid_open.set(false))
+                    drag_active=grid_drag_active
+                    drag_cancel=grid_drag_cancel
+                    menu_open=grid_menu_open
+                    menu_cancel=grid_menu_cancel
+                />
+            </Show>
+
+            <PageContextMenu state=thumb_menu />
+
+            // Insert Pages from Files dialog (above the organize grid)
+            <Show when=move || insert_dialog_open.get()>
+                <InsertPagesDialog
+                    base_path=Signal::derive(move || tab.with(|t| t.meta.file_path.clone()))
+                    total_pages=Signal::derive(move || tab.with(|t| t.meta.page_count))
+                    initial_after_page=insert_initial_after.get_untracked()
+                    busy_mirror=insert_dialog_busy
+                    on_done=Callback::new(move |(out, count): (String, u32)| {
+                        set_insert_dialog_open.set(false);
+                        on_apply_edit.run((
+                            out,
+                            i18n.tf(
+                                "org.insert_status_done",
+                                "Inserted {count} page(s)",
+                                &[("count", &count.to_string())],
+                            ),
+                        ));
+                    })
+                    on_close=Callback::new(move |_| set_insert_dialog_open.set(false))
                 />
             </Show>
 

@@ -104,7 +104,6 @@
 [data-platform="macos"] .chrome-menu,
 [data-platform="macos"] .chrome-in-menu,
 [data-platform="macos"] .chrome-right > .lang-select,
-[data-platform="macos"] .status-hints,
 [data-platform="macos"] .settings-tray-only {
   display: none;
 }

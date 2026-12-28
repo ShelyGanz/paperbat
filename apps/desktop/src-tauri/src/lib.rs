@@ -6,6 +6,7 @@ mod android_file_import;
 mod clipboard;
 #[cfg(target_os = "macos")]
 mod macos;
+mod ocr_models;
 mod printing;
 mod scanner;
 mod updater;
@@ -14,25 +15,23 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pdf_core::{
     AddTextOptions, AppearanceLabels, BookmarkItem, CertSignOptions, CompressOptions,
     CompressPreset, CompressionReport, CropMargins, DocumentAnnotation, FormFieldInfo,
-    HeaderFooterConfig, ImageExportFormat, NewIdentity, NormPoint, NormalizedRect, OcrResult,
-    OcrRunOptions, OcrStatus, PageEditableContent, PageTransform, PdfError, PdfMetadata,
-    PdfRenderCache,
-    PdfSummary,
+    HeaderFooterConfig, ImageExportFormat, InsertDestination, InsertFileInfo, InsertSource,
+    NewIdentity, NormPoint, NormalizedRect, OcrResult, OcrRunOptions, OcrStatus,
+    PageEditableContent, PageTransform, PdfError, PdfMetadata, PdfRenderCache, PdfSummary,
     PreflightReport, RgbColor, SearchHit, SignatureExtractOptions, SignatureInfo, SigningIdentity,
     SigningIdentityInfo, SigningTime, SystemFontFamily, TemplateKind, TextEditStyle,
     add_freehand_ink, add_header_footer_bates, add_highlight_rect, add_redact_rect, add_stamp,
     add_sticky_note, add_text_annotation_rich, add_watermark, burst_pdf, compare_pdfs,
-    compress_pdf, create_identity_pkcs12, create_sample_pdf, create_template_pdf,
-    crop_page_to_rect, crop_pages,
-    delete_annotation, delete_pdf_image, docx_to_pdf, edit_text_block_styled,
-    export_pages_to_images, export_to_docx, export_to_html, export_to_markdown,
-    extract_signature_image, extract_text, fill_form_fields, find_and_replace_text, images_to_pdf,
-    insert_blank_page, insert_file_pages_after, insert_image_on_page, inspect_page_elements,
-    inspect_pdf, inspect_pdf_unlocked, inspect_signatures, list_annotations, list_bookmarks, list_form_fields,
-    list_system_fonts, merge_pdfs, ocr_pdf_with_progress, ocr_status, parse_page_ranges, preflight_audit,
-    protect_pdf,
-    read_image_preview_png, reorder_and_transform, replace_pdf_image,
-    sanitize_metadata, search_text, sign_pdf_with_certificate, split_pdf,
+    compress_pdf, create_identity_pkcs12, create_sample_pdf, create_template_pdf_localized,
+    crop_page_to_rect, crop_pages, delete_annotation, delete_pdf_image, docx_to_pdf,
+    edit_text_block_styled, export_pages_to_images, export_to_docx, export_to_html,
+    export_to_markdown, extract_signature_image, extract_text, fill_form_fields,
+    find_and_replace_text, images_to_pdf, insert_blank_page, insert_image_on_page,
+    insert_pages_from_files, inspect_page_elements, inspect_pdf, inspect_pdf_unlocked,
+    inspect_signatures, list_annotations, list_bookmarks, list_form_fields, list_system_fonts,
+    merge_pdfs, ocr_pdf_with_progress, ocr_status, parse_page_ranges, preflight_audit,
+    probe_insert_file, protect_pdf, read_image_preview_png, reorder_and_transform,
+    replace_pdf_image, sanitize_metadata, search_text, sign_pdf_with_certificate, split_pdf,
     split_pdf_by_bookmarks, stamp_signature_png_pages, summarize_pdf, unlock_pdf,
     update_annotation, update_metadata, write_identity_file,
 };
@@ -1120,7 +1119,7 @@ async fn cmd_summarize_pdf(path: String, max_points: usize) -> Result<PdfSummary
 }
 
 #[tauri::command]
-async fn cmd_create_template_pdf(kind: TemplateKind) -> Result<String, String> {
+async fn cmd_create_template_pdf(kind: TemplateKind, locale: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let slug = match kind {
             TemplateKind::Invoice => "invoice",
@@ -1133,7 +1132,7 @@ async fn cmd_create_template_pdf(kind: TemplateKind) -> Result<String, String> {
             TemplateKind::Certificate => "certificate",
         };
         let out = std::env::temp_dir().join(format!("paperbat-template-{slug}.pdf"));
-        create_template_pdf(kind, &out)?;
+        create_template_pdf_localized(kind, &out, locale.as_deref().unwrap_or("en"))?;
         Ok::<_, pdf_core::PdfError>(out.to_string_lossy().to_string())
     })
     .await
@@ -1296,17 +1295,25 @@ async fn cmd_insert_blank_page(
 }
 
 #[tauri::command]
-async fn cmd_insert_file_pages(
+async fn cmd_probe_insert_file(path: String) -> Result<InsertFileInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_insert_file(&PathBuf::from(path)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_insert_pages_from_files(
     input: String,
-    insert_path: String,
-    after_page: u32,
+    sources: Vec<InsertSource>,
+    destination: InsertDestination,
     output: String,
 ) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        insert_file_pages_after(
+        insert_pages_from_files(
             &PathBuf::from(input),
-            &PathBuf::from(insert_path),
-            after_page,
+            &sources,
+            destination,
             &PathBuf::from(output),
         )
     })
@@ -1977,6 +1984,8 @@ pub fn run() {
             cmd_add_sticky_note,
             cmd_ocr_status,
             cmd_ocr_pdf,
+            ocr_models::cmd_download_ppocr_pack,
+            ocr_models::cmd_cancel_ppocr_download,
             cmd_list_annotations,
             cmd_update_annotation,
             cmd_delete_annotation,
@@ -1999,7 +2008,8 @@ pub fn run() {
             cmd_fill_form_fields,
             cmd_preflight_audit,
             cmd_insert_blank_page,
-            cmd_insert_file_pages,
+            cmd_probe_insert_file,
+            cmd_insert_pages_from_files,
             scanner::cmd_scan_to_pdf,
             scanner::cmd_scan_insert_page,
             cmd_burst_pdf,

@@ -169,7 +169,7 @@ pub fn render_page_png_from_bytes(
     }
     let page = &pages[(page_1based - 1) as usize];
     let (pw, ph) = page.render_dimensions();
-    let eff_scale = safe_render_scale(pw, ph, scale, 0.15, 4.0);
+    let eff_scale = safe_render_scale(pw, ph, scale, 0.15, 6.0);
     let cache = RenderCache::new();
     let interpreter_settings = InterpreterSettings::default();
     let render_settings = RenderSettings::default();
@@ -317,7 +317,7 @@ impl PdfRenderCache {
         page_1based: u32,
         scale: f32,
     ) -> Result<Arc<RenderedPage>> {
-        let clamped_scale = scale.clamp(0.15, 4.0);
+        let clamped_scale = scale.clamp(0.15, 6.0);
         let scale_milli = (clamped_scale * 1000.0).round() as u32;
         let doc_key = DocKey::from_path(path)?;
         let page_key = PageKey {
@@ -348,7 +348,7 @@ impl PdfRenderCache {
 
         let page = &pages[(page_1based - 1) as usize];
         let (pw, ph) = page.render_dimensions();
-        let eff_scale = safe_render_scale(pw, ph, clamped_scale, 0.15, 4.0);
+        let eff_scale = safe_render_scale(pw, ph, clamped_scale, 0.15, 6.0);
         let cache = RenderCache::new();
         let interpreter_settings = InterpreterSettings::default();
         let render_settings = RenderSettings::default();
@@ -486,5 +486,9 @@ mod tests {
         let s_tiny = safe_render_scale(0.2, 0.2, 1.0, 0.15, 4.0);
         assert!((1.0 * s_tiny) >= 1.0);
         assert!(s_tiny * 0.2 <= MAX_RENDER_DIM);
+
+        // HiDPI zoom (e.g. 2.5x zoom on 2x Retina = 5.0x) stays crisp up to 6.0x on A4.
+        let s_hidpi = safe_render_scale(595.0, 842.0, 5.0, 0.15, 6.0);
+        assert!((s_hidpi - 5.0).abs() < 1e-4);
     }
 }

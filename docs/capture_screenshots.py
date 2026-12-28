@@ -33,7 +33,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 DIST_DIR = os.path.join(ROOT, "apps", "desktop", "dist")
 OUT_DIR = os.path.join(ROOT, "docs", "images")
 CLI_CANDIDATES = [
-    os.path.join(ROOT, "release", "v1.1.6", "paperbat-cli.exe"),
+    os.path.join(ROOT, "release", "v1.1.7", "paperbat-cli.exe"),
     os.path.join(ROOT, "release", "paperbat-cli.exe"),
     os.path.join(ROOT, "target", "release", "paperbat.exe"),
     os.path.join(ROOT, "target", "release", "paperbat"),
@@ -204,7 +204,7 @@ def build_tauri_shim(payload):
         return settings;
       }}
       if (cmd === "cmd_set_unsaved_state") return null;
-      if (cmd === "cmd_app_version") return "1.1.6";
+      if (cmd === "cmd_app_version") return "1.1.7";
       if (cmd === "cmd_inspect_pdf") return DATA.meta;
       if (cmd === "cmd_render_page") {{
         const p = String(get(args, "page") || 1);

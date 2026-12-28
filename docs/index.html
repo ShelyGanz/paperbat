@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paperbat: free, offline PDF editor in pure Rust</title>
+<meta name="description" content="Paperbat is a free, offline PDF editor built in pure Rust: edit text and images in place, organize pages, run OCR including Arabic script, sign, protect, and convert, no account, no uploads, no telemetry.">
+<link rel="canonical" href="https://targetzero1.github.io/paperbat/">
+<link rel="alternate" hreflang="en" href="https://targetzero1.github.io/paperbat/">
+<link rel="alternate" hreflang="ar" href="https://targetzero1.github.io/paperbat/ar/">
+<link rel="alternate" hreflang="fa" href="https://targetzero1.github.io/paperbat/fa/">
+<link rel="alternate" hreflang="ckb" href="https://targetzero1.github.io/paperbat/ckb/">
+<link rel="alternate" hreflang="kmr" href="https://targetzero1.github.io/paperbat/kmr/">
+<link rel="alternate" hreflang="x-default" href="https://targetzero1.github.io/paperbat/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Paperbat">
+<meta property="og:title" content="Paperbat: free, offline PDF editor in pure Rust">
+<meta property="og:description" content="Paperbat is a free, offline PDF editor built in pure Rust: edit text and images in place, organize pages, run OCR including Arabic script, sign, protect, and convert, no account, no uploads, no telemetry.">
+<meta property="og:url" content="https://targetzero1.github.io/paperbat/">
+<meta property="og:image" content="https://targetzero1.github.io/paperbat/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="logo.png">
+<link rel="stylesheet" href="site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Paperbat", "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows, Linux", "inLanguage": "en", "description": "Paperbat is a free, offline PDF editor built in pure Rust: edit text and images in place, organize pages, run OCR including Arabic script, sign, protect, and convert, no account, no uploads, no telemetry.", "url": "https://targetzero1.github.io/paperbat/", "downloadUrl": "https://github.com/TargetZero1/paperbat/releases/latest", "license": "https://github.com/TargetZero1/paperbat/blob/main/LICENSE", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://targetzero1.github.io/paperbat/social.png"}</script>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<a class="brand" href="./"><img src="logo.png" alt="">Paperbat</a>
+<nav class="main">
+<a href="#features">Features</a>
+<a href="#screenshots">Screenshots</a>
+<a href="#download">Download</a>
+<a href="changelog.html">Changelog</a>
+<a href="https://github.com/TargetZero1/paperbat">GitHub</a>
+</nav>
+<div class="langs"><a href="./" hreflang="en" aria-current="true">English</a><a href="ar/" hreflang="ar">العربية</a><a href="fa/" hreflang="fa">فارسی</a><a href="ckb/" hreflang="ckb">کوردی سۆرانی</a><a href="kmr/" hreflang="kmr">Kurmancî</a></div>
+</div></header>
+<div class="hero"><div class="wrap">
+<div class="grid">
+<div>
+<p class="kicker">Free · Offline · Open source (MIT)</p>
+<h1>Edit PDFs on your own machine. Nothing leaves it.</h1>
+<p class="sub">Paperbat is a desktop PDF editor, a 37-command CLI, and a 24-tool MCP server, all built in pure Rust. Edit real text and images in place, organize pages, run offline OCR, sign, protect, and convert, with no account and no cloud uploads.</p>
+<div class="cta">
+<a class="btn primary" href="https://github.com/TargetZero1/paperbat/releases/latest">Download the latest release</a>
+<a class="btn ghost" href="https://github.com/TargetZero1/paperbat">View on GitHub</a>
+</div>
+<p class="note">Windows and Linux builds are on the releases page. The Windows installer is 7.23 MB.</p>
+</div>
+<figure><img src="images/paperbat-home.png" alt="Paperbat home screen with pinned tools, offline templates, and recent PDFs"></figure>
+</div>
+<div class="stats"><div class="stat"><b>38</b><span>desktop tools</span></div><div class="stat"><b>21</b><span>interface languages</span></div><div class="stat"><b>7.23 MB</b><span>Windows installer</span></div><div class="stat"><b>0</b><span>telemetry, accounts, uploads</span></div></div>
+</div></div>
+<main>
+<section id="features"><div class="wrap">
+<h2>What it does</h2>
+<p class="intro">One safe Rust core powers the desktop app, the CLI, and the MCP server, so every surface behaves the same.</p>
+<div class="cards"><div class="card"><h3>Edit the actual PDF</h3><p>Click existing text or images to change wording, font, weight, color, size, or position inside the real content stream. Full Undo/Redo and document-wide Find &amp; Replace.</p></div><div class="card"><h3>Organize pages</h3><p>Drag to reorder, right-click menus on thumbnails, multi-selection, merge, split, burst, rotate, extract, compress, crop, and insert pages from other files with ranges and destinations.</p></div><div class="card"><h3>Offline OCR</h3><p>Make scans searchable with a local text layer. Engines include a pure-Rust engine with an optional, SHA-256-verified Arabic-script model pack you download inside the app.</p></div><div class="card"><h3>Sign and protect</h3><p>Draw or type a signature, lift ink from a photo, sign with .p12/.pfx certificates, fill forms, encrypt with AES-256, sanitize metadata, and permanently redact text and images.</p></div><div class="card"><h3>Convert and create</h3><p>Export to Word, Markdown, HTML, plain text, and PNG/JPEG. Create PDFs from images or a scanner, or start from 8 built-in offline templates.</p></div><div class="card"><h3>Built for scripts too</h3><p>A 37-command CLI and a 24-tool MCP server over stdio, with optional read/write folder sandboxing for agents. No network ports, no API keys.</p></div></div>
+</div></section>
+<section class="band"><div class="wrap">
+<h2>Arabic-script support is first-class</h2>
+<p class="intro">The interface runs in 21 languages, with full right-to-left layout for Arabic, Persian, and Kurdish Sorani, and Kurmanji in Latin script.</p>
+<ul><li>Correct Arabic and Persian letter shaping in edited text, templates, and exports.</li><li>All 8 built-in templates translated into Arabic, Persian, Sorani, and Kurmanji, with mirrored RTL page layout.</li><li>Offline OCR for Arabic-script languages, with reading-order and RTL column repair.</li></ul>
+</div></section>
+<section id="screenshots"><div class="wrap">
+<h2>Screenshots</h2>
+<div class="shots"><figure><img src="images/paperbat-home.png" alt="Paperbat home screen with pinned tools, offline templates, and recent PDFs" loading="lazy"><figcaption>Home: pinned tools, templates, and recent files.</figcaption></figure><figure><img src="images/paperbat-studio.png" alt="Paperbat document studio with a rendered PDF page and print preflight panel" loading="lazy"><figcaption>Document studio with comments and live print preflight.</figcaption></figure><figure><img src="images/paperbat-organize.png" alt="Organize Pages grid with multi-selected pages and bulk actions" loading="lazy"><figcaption>Organize Pages: drag, select, and bulk actions.</figcaption></figure><figure><img src="images/paperbat-alltools-light.png" alt="Light theme showing the searchable All Tools directory" loading="lazy"><figcaption>All Tools directory in the light theme.</figcaption></figure></div>
+</div></section>
+<section id="download"><div class="wrap">
+<h2>Download</h2>
+<p class="intro">Every release ships a SHA256SUMS.txt file so you can verify what you downloaded.</p>
+<div class="platforms"><div class="card"><h3>Windows</h3><p>Installer, MSI, portable .exe, and CLI + MCP builds.</p></div><div class="card"><h3>Linux</h3><p>AppImage, .deb, and a standalone CLI + MCP tarball.</p></div><div class="card"><h3>macOS</h3><p>No prebuilt .dmg yet; build from source with the script in the repository.</p></div></div>
+<p><a class="btn primary" href="https://github.com/TargetZero1/paperbat/releases/latest">Download the latest release</a></p>
+<p>Windows via Scoop:</p>
+<pre><code>scoop bucket add paperbat https://github.com/TargetZero1/paperbat
+scoop install paperbat/paperbat</code></pre>
+</div></section>
+<section><div class="wrap"><div class="split">
+<div class="card"><h3>Private by design</h3><p>Documents stay on your machine. Paperbat works fully offline, sends no telemetry, and needs no account. Update checking is opt-in and off by default.</p></div>
+<div class="card"><h3>Changelog</h3><p>Every notable change, generated from the repository changelog so this page never drifts from the code.</p>
+<p><a href="changelog.html">Read the changelog</a></p></div>
+</div></div></section>
+</main>
+<footer class="site"><div class="wrap">
+<span>Paperbat is free and open source under the MIT license.</span>
+<span class="spacer"></span>
+<a href="https://github.com/TargetZero1/paperbat/releases/latest">Download</a>
+<a href="changelog.html">Changelog</a>
+<a href="https://github.com/TargetZero1/paperbat">GitHub</a>
+</div></footer>
+</body>
+</html>

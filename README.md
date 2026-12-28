@@ -1,240 +1,155 @@
+<p align="center"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/logo.png" alt="Paperbat" width="104"></p>
+
+<h1 align="center">Paperbat</h1>
+
+<p align="center"><b>Your PDFs, on your machine. Nothing leaves it.</b><br>A free, offline PDF editor, 37-command CLI, and 24-tool MCP server built in pure Rust.</p>
+
 <p align="center">
-  <img src="docs/wordmark.png" alt="Paperbat logo" width="640">
+  <a href="https://github.com/TargetZero1/paperbat/releases/latest"><img src="https://img.shields.io/github/v/release/TargetZero1/paperbat?style=for-the-badge&amp;logo=github&amp;label=release&amp;color=e5484d" alt="Latest release"></a>
+  <a href="https://github.com/TargetZero1/paperbat/releases"><img src="https://img.shields.io/github/downloads/TargetZero1/paperbat/total?style=for-the-badge&amp;label=downloads&amp;color=2563eb" alt="Downloads"></a>
+  <a href="https://github.com/TargetZero1/paperbat/stargazers"><img src="https://img.shields.io/github/stars/TargetZero1/paperbat?style=for-the-badge&amp;logo=github&amp;color=eab308" alt="Stars"></a>
+  <a href="https://github.com/TargetZero1/paperbat/discussions"><img src="https://img.shields.io/badge/Discussions-join-7c3aed?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Discussions"></a>
 </p>
 
-<p align="center"><b>Paperbat for macOS: a free, offline PDF editor that looks and behaves like a Mac app.</b></p>
-
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-12%2B-000000" alt="macOS 12 or later">
-  <img src="https://img.shields.io/badge/Apple%20Silicon%20%7C%20Intel-supported-0a7aff" alt="Apple Silicon and Intel">
-  <img src="https://img.shields.io/badge/offline-zero%20telemetry-22c55e" alt="Offline, zero telemetry">
-  <img src="https://img.shields.io/badge/languages-21-a855f7" alt="21 languages">
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS%20source-x64%20%2F%20arm64-0078D4?style=flat-square" alt="Platforms">
+  <img src="https://img.shields.io/badge/made%20with-Rust%202024-e05a3a?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/unsafe__code-forbid-16a34a?style=flat-square" alt="forbid unsafe_code">
+  <img src="https://img.shields.io/badge/offline-zero%20telemetry-22c55e?style=flat-square" alt="Offline, zero telemetry">
+  <img src="https://img.shields.io/badge/languages-21%20%C2%B7%20RTL-a855f7?style=flat-square" alt="21 languages with RTL">
+  <img src="https://img.shields.io/badge/license-MIT-555?style=flat-square" alt="MIT License">
 </p>
 
 <p align="center">
-  <a href="#build-the-mac-app">Build the Mac app</a> ·
-  <a href="#what-this-fork-changes">What this fork changes</a> ·
-  <a href="#whats-inside">Tools</a> ·
+  <a href="https://github.com/TargetZero1/paperbat/releases/latest"><b>Download latest</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#see-it">See it</a> ·
+  <a href="#whats-inside">What's inside</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="#security-and-privacy">Security</a> ·
-  <a href="#license">License</a>
+  <a href="#cli-and-mcp">CLI &amp; MCP</a> ·
+  <a href="#community-and-whats-next">Community</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/paperbat-macos-home.png" alt="Paperbat home screen on macOS, light theme" width="100%">
+  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-home.png" alt="Paperbat home screen showing pinned tools, offline templates, and recent PDFs" width="100%">
 </p>
 
-<p align="center">
-  <img src="docs/images/paperbat-macos-studio.png" alt="An open PDF in Paperbat on macOS, dark theme" width="100%">
-</p>
+> [!NOTE]
+> **Privacy and downloads.** Your documents stay strictly on your machine with no accounts, no uploads, and no telemetry. Download binaries only from [GitHub Releases](https://github.com/TargetZero1/paperbat/releases/latest) and verify them against `SHA256SUMS.txt`. Windows binaries are currently unsigned while SignPath Foundation open-source code signing is under review (see [SmartScreen and antivirus warnings](#smartscreen-and-antivirus-warnings)).
 
-This is a fork of [TargetZero1/paperbat](https://github.com/TargetZero1/paperbat) by Vijay Brara and the Paperbat contributors. The PDF engine, the CLI and the MCP server are theirs and unchanged. This fork reworks the desktop app for the Mac.
+<details>
+<summary><b>Table of contents</b></summary>
 
-## What this fork changes
+- [Why Paperbat](#why-paperbat)
+- [See it](#see-it)
+- [Install](#install)
+- [SmartScreen and antivirus warnings](#smartscreen-and-antivirus-warnings)
+- [What's inside](#whats-inside)
+- [CLI and MCP](#cli-and-mcp)
+- [Benchmarks](#benchmarks)
+- [Security and privacy](#security-and-privacy)
+- [Community and what's next](#community-and-whats-next)
+- [Star History](#star-history)
+- [Contributors](#contributors)
+- [For developers](#for-developers)
+- [License](#license)
 
-- **One toolbar instead of three.** The window buttons, document tabs, search and Settings share a single title bar. The menu button, language list and theme switch moved to the menu bar and Settings.
-- **A full menu bar.** File, View, Tools and Help reach the common actions, in English and Russian.
-- **Trackpad zoom.** Pinch to zoom a page.
-- **Safe quitting.** `Cmd+Q` asks first if a document has unsaved edits.
-- **Mac look in light and dark.** System font, sidebar and segmented controls, with the theme following macOS by default.
+</details>
 
-Windows, Linux and Android builds keep the original look: the Mac styles live in [`macos.css`](apps/desktop/src-ui/macos.css) and apply only on a Mac.
+## Why Paperbat
 
-## Build the Mac app
-
-```sh
-git clone https://github.com/ShelyGanz/paperbat.git
-cd paperbat
-./scripts/build-macos.sh
-```
-
-The script detects Apple Silicon or Intel, installs what is missing (Xcode Command Line Tools, Rust, Trunk, the Tauri CLI) and opens the folder with the finished `.dmg`.
-
-The app is not notarized by Apple. If macOS blocks a copy you downloaded or received from someone else, open **System Settings > Privacy & Security** and choose **Open Anyway**.
-
----
-
-The rest of this page comes from the original project. Its packages, benchmarks and `Ctrl` shortcuts describe the original builds; on a Mac, use `Cmd` instead of `Ctrl`.
+<p align="center"><b>7.23 MB</b> Windows installer · <b>38</b> desktop tools · <b>37</b> CLI commands · <b>24</b> MCP tools · <b>21</b> languages · <b>0</b> telemetry</p>
 
 <table>
 <tr>
-<td width="33%" valign="top">
-
-### Edit the actual PDF
-Click existing text or images on a page to change wording, font, weight, color, size, or position inside the real PDF content stream. No white coverup boxes, and you still get full Undo/Redo and document-wide Find &amp; Replace.
-
-</td>
-<td width="33%" valign="top">
-
-### Everything stays on your machine
-Offline OCR, PKCS#12 certificate signing, photo signature cutouts, Word/Markdown/HTML exports, print preflight, visual diff, redaction, Bates numbering, and AES-256 encryption all run locally with no accounts or cloud uploads.
-
-</td>
-<td width="33%" valign="top">
-
-### Built for people and scripts
-One safe Rust core powers the 6.3 MB Tauri 2 + Leptos WASM desktop app, a 36-command CLI, and a 23-tool stdio MCP server for AI agents. No Electron, no Node.js, no TypeScript, and no PDFium DLLs.
-
-</td>
+<td width="33%" valign="top"><b>Real editing</b><br>Click existing text or images to change wording, font, weight, color, size, or position inside the real PDF content stream. Full Undo/Redo, Find &amp; Replace, and <code>Ctrl+V</code> image paste.</td>
+<td width="33%" valign="top"><b>100% offline</b><br>Local OCR, PKCS#12 <code>.p12</code>/<code>.pfx</code> signing, AES-256 encryption with configurable permissions, true content-stream redaction, and Word/Markdown/HTML exports with no cloud uploads.</td>
+<td width="33%" valign="top"><b>Offline OCR &amp; Arabic script</b><br>Compact Glyphless Type0 searchable text layer powered by Tesseract, Windows OCR, built-in <code>ocrs</code>/<code>rten</code>, and an optional in-app SHA-256-verified Arabic-script PP-OCRv5 model pack.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b>Tiny &amp; fast</b><br><code>#![forbid(unsafe_code)]</code> Tauri 2 + Leptos WASM desktop app with a sliding render window for large PDFs. No Electron, no Node.js, no TypeScript, and no PDFium DLLs.</td>
+<td width="33%" valign="top"><b>21 languages &amp; full RTL</b><br>Arabic, Persian, Kurdish Sorani, and Kurmanji with pure-Rust OpenType <code>GSUB</code> shaping, mirrored RTL layouts, and all 8 built-in templates localized.</td>
+<td width="33%" valign="top"><b>Built for scripts &amp; AI agents</b><br>A 37-command CLI and a 24-tool stdio MCP server sharing the exact same Rust core, with <code>--read-root</code>, <code>--write-root</code>, and <code>--read-only</code> sandboxing.</td>
 </tr>
 </table>
 
----
-
-## Why I built it
-
-Most free PDF tools let you view, merge, and draw a sticky note, then lock real editing, conversion, redaction, and signing behind monthly subscriptions or web uploaders. I wanted something fast and small that runs completely offline and handles the boring everyday PDF work without nagging for a login.
-
-On the editing side, clicking any text block lets you edit it directly in the content stream with a dockable formatting toolbar, system TrueType font fallback, and proper Arabic/RTL shaping. Embedded images can be resized, swapped, or removed cleanly, and pasting screenshots with `Ctrl+V` drops them straight onto the page.
-
-For scanned documents, Paperbat supports offline OCR through Tesseract, native Windows OCR, or the pure-Rust `ocrs`/`rten` engine. It extracts reading-order text (including RTL column repair for Arabic and Hebrew) and writes a searchable invisible text layer back into the PDF without bloating file size.
-
-When you need to sign or lock a file, you can draw or type a signature, lift ink off a photo of your handwritten signature, sign with `.p12`/`.pfx` digital certificates (RSA, P-256, P-384), fill AcroForms, encrypt with AES-256, strip hidden metadata, or permanently redact underlying text and images from the content stream.
-
-There is also a proper Print Studio (with Print Current View vector cropping), Windows WIA and Linux SANE scanning, a customizable Home screen with pinned tools, a 4-tab Settings window with optional system tray control, 21 languages (including RTL Arabic, Persian, and Kurdish Sorani), and native exports to Word (`.docx`), Markdown, HTML, and PNG/JPEG without needing LibreOffice or Python.
-
----
-
-## Screenshots
-
-Every screenshot comes from the real Tauri 2 + pure-Rust Leptos WASM interface rendering PDFs through `hayro`. You can regenerate them yourself with [`docs/capture_screenshots.py`](docs/capture_screenshots.py).
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-studio.png" alt="Paperbat document studio with a rendered PDF page and preflight audit panel" width="100%">
-  <br>
-  <sub>Document studio with continuous scrolling, floating quick actions, comments panel, and live print preflight audit.</sub>
-</p>
+## See it
 
 <table>
 <tr>
-<td width="50%"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-organize.png" alt="Organize pages grid with multi-selected pages and bulk actions"></td>
-<td width="50%"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-alltools-light.png" alt="Light theme showing the searchable All Tools directory with pin toggles"></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-studio.png" alt="Paperbat document studio with a rendered PDF page and live print preflight panel"><br><sub><b>Document Studio</b> · Continuous scrolling, comments panel, quick actions, and live print preflight.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-organize.png" alt="Organize Pages grid with multi-selected pages and bulk actions"><br><sub><b>Organize Pages</b> · Pointer drag reorder, 15-item right-click menu, multi-select, and bulk actions.</sub></td>
 </tr>
 <tr>
-<td align="center"><sub>Organize Pages grid with drag reordering, rotate, insert from file, scan, and bulk actions.</sub></td>
-<td align="center"><sub>Light theme with the searchable 38-tool directory and pin buttons for Home.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-alltools-light.png" alt="Light theme showing the searchable All Tools directory with pin toggles"><br><sub><b>All Tools (Light theme)</b> · Searchable 38-tool directory with pin buttons for Home.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-settings.png" alt="Paperbat 4-tab settings modal showing theme, tray, and language options"><br><sub><b>Settings</b> · System/Dark/Light themes, system tray toggles, viewer/print defaults, and 21 languages.</sub></td>
 </tr>
 </table>
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/images/paperbat-settings.png" alt="Paperbat 4-tab settings modal showing theme, tray, and language options" width="88%">
-  <br>
-  <sub>Settings window with System/Dark/Light themes, system tray toggles, viewer and print defaults, and 21 languages.</sub>
-</p>
-
----
-
-## Speed and footprint
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/speed.gif" width="760" alt="Benchmark chart of Paperbat CLI operations">
-</p>
-
-Timing numbers below are end-to-end CLI runs (process startup, PDF parse, and writing output), median of 3 runs after a warm-up on Windows 11 x64. You can reproduce them with [`docs/bench.ps1`](docs/bench.ps1) and regenerate the chart using [`docs/speed_chart.py`](docs/speed_chart.py). File sizes are from the shipped `v1.1.6` builds.
-
-| Item | Size or time | Details |
-| :--- | :---: | :--- |
-| Windows NSIS installer | 6.30 MB | Includes `.pdf` file association, tray, 21 languages, opt-in updater |
-| Windows MSI installer | 8.11 MB | Standard Windows Installer package |
-| Windows portable desktop | 15.11 MB | Single `.exe`, runs from any folder or USB drive |
-| Windows CLI + MCP server | 12.62 MB | Includes optional pure-Rust `ocrs`/`rten` OCR engine |
-| Linux AppImage (Ubuntu 22.04+) | 85.03 MB | `GLIBC 2.35` compatible, `.zsync` delta updates, on AppImageHub |
-| Linux `.deb` package | 8.77 MB | Debian and Ubuntu package |
-| Linux CLI + MCP server | 6.32 MB | Standalone `x86_64` tarball with offline OCR |
-| Extractive summary (10 pages) | 14.6 ms | Local TF scoring, no API keys |
-| Export 10 pages to Markdown | 15.9 ms | Clean page-headed `.md` output |
-| Inspect and preflight (10 pages) | 16.5 ms | Checks fonts, image DPI, encryption, 0 to 100 score |
-| Export 10 pages to Word (`.docx`) | 17.3 ms | Pure-Rust OOXML zip builder |
-| Compress / AES-256 encrypt (10 pages) | 18.4 / 20.6 ms | Image downsampling and PDF 2.0 AES-256 |
-| Merge 15 pages (10 + 5 PDFs) | 22.1 ms | Keeps page tree and resources intact |
-| Render page to 150 DPI PNG | 34.6 ms | Pure-Rust `hayro` CPU rasterizer |
-
----
 
 ## Install
 
 ### Package managers
 
-Windows Scoop bucket (live now)
+Windows Scoop bucket (live now):
 
 ```powershell
 scoop bucket add paperbat https://github.com/TargetZero1/paperbat
 scoop install paperbat/paperbat
 ```
 
-Windows Winget (`microsoft/winget-pkgs#517532` is green and waiting for moderator merge)
+Windows Winget (`microsoft/winget-pkgs#517532` passed checks, awaiting moderator merge):
 
 ```powershell
 winget install TargetZero1.Paperbat
 ```
 
-Linux AppImageHub already lists Paperbat with `.zsync` delta updates. Packaging manifests for Chocolatey, AUR, and Flatpak live inside [`packaging/`](packaging/) if you prefer to install or maintain them there.
+Linux **AppImageHub** already lists Paperbat with `.zsync` delta updates.
 
-### Direct downloads (`v1.1.6`)
+### Direct downloads (`v1.1.7`)
 
-Grab packages from the [latest GitHub release](https://github.com/TargetZero1/paperbat/releases/latest). Every release ships a `SHA256SUMS.txt` file so you can check integrity after downloading.
+Grab packages from the [latest GitHub release](https://github.com/TargetZero1/paperbat/releases/latest). Every release includes a `SHA256SUMS.txt` file to verify your download.
 
 | Platform | File | Size |
 | :--- | :--- | :---: |
-| Windows installer | `Paperbat_1.1.6_x64-setup.exe` | 6.30 MB |
-| Windows MSI | `Paperbat_1.1.6_x64_en-US.msi` | 8.11 MB |
-| Windows portable | `Paperbat-Portable.exe` | 15.11 MB |
-| Windows CLI + MCP | `paperbat-cli.exe` | 12.62 MB |
-| Linux AppImage | `Paperbat_1.1.6_amd64.AppImage` | 85.03 MB |
-| Linux Debian/Ubuntu | `Paperbat_1.1.6_amd64.deb` | 8.77 MB |
-| Linux CLI + MCP | `paperbat-cli-x86_64-unknown-linux-gnu.tar.gz` | 6.32 MB |
+| Windows installer (NSIS) | `Paperbat_1.1.7_x64-setup.exe` | 7.23 MB |
+| Windows installer (MSI) | `Paperbat_1.1.7_x64_en-US.msi` | 9.38 MB |
+| Windows portable | `Paperbat-Portable.exe` | 17.88 MB |
+| Windows CLI + MCP | `paperbat-cli.exe` | 12.37 MB |
+| Linux AppImage (Ubuntu 22.04+) | `Paperbat_1.1.7_amd64.AppImage` | 86.32 MB |
+| Linux Debian/Ubuntu | `Paperbat_1.1.7_amd64.deb` | 10.18 MB |
+| Linux CLI + MCP | `paperbat-cli-x86_64-unknown-linux-gnu.tar.gz` | 6.23 MB |
 
-Verify on Windows with PowerShell using `Get-FileHash .\Paperbat_1.1.6_x64-setup.exe -Algorithm SHA256`, or on Linux with `sha256sum -c SHA256SUMS.txt --ignore-missing`.
+Verify integrity after downloading:
 
-Prebuilt macOS `.dmg` releases for Apple Silicon and Intel are tracked in [#15](https://github.com/TargetZero1/paperbat/issues/15). Until a Mac release host is wired up, macOS users can run [`scripts/build-macos.sh`](scripts/build-macos.sh), which detects arm64 and x86_64 automatically and refuses Rosetta shells.
-
-### MCP setup for AI agents
-
-The MCP server is opt-in, opens no network ports, and talks only over stdin/stdout while your agent is running.
-
-With Claude Code
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\Paperbat_1.1.7_x64-setup.exe -Algorithm SHA256
+```
 
 ```sh
-claude mcp add --scope user paperbat -- /path/to/paperbat-cli.exe mcp --read-root /path/to/pdfs --write-root /path/to/pdfs/out
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
-With Claude Desktop, Cursor, Codex, or other stdio MCP clients
+<details>
+<summary><b>Updates, portable mode, macOS, and other packages</b></summary>
 
-```json
-{
-  "mcpServers": {
-    "paperbat": {
-      "command": "/path/to/paperbat-cli.exe",
-      "args": [
-        "mcp",
-        "--read-root", "/path/to/pdfs",
-        "--write-root", "/path/to/pdfs/out"
-      ]
-    }
-  }
-}
-```
+- **Opt-in in-place updates:** Paperbat never phones home unless you click **Check for Updates** or turn on the startup check toggle in **Settings -> Updates & Privacy** (off by default). It contacts only `github.com/TargetZero1/paperbat`, verifies `SHA256SUMS.txt` before applying any update, upgrades NSIS/MSI installs in place without a setup wizard, and waits for unsaved documents before restarting.
+- **Portable mode:** `Paperbat-Portable.exe` runs directly from any folder or USB drive with zero installation required.
+- **macOS:** Native macOS window styling, expanded menu bar, and trackpad pinch-to-zoom are already in the codebase. Prebuilt `.dmg` releases for Apple Silicon and Intel are tracked in [#15](https://github.com/TargetZero1/paperbat/issues/15). Until a Mac release host is wired up, build locally with [`scripts/build-macos.sh`](scripts/build-macos.sh), which detects `arm64` and `x86_64` automatically and refuses Rosetta shells.
+- **Other Linux / Windows manifests:** Chocolatey, AUR, and Flatpak definitions live in [`packaging/`](packaging/).
 
----
+</details>
 
-## Security and privacy
+## SmartScreen and antivirus warnings
 
-People put tax returns, contracts, IDs, and medical forms into PDF editors, so Paperbat keeps everything local by default. Full details live in [`SECURITY.md`](SECURITY.md).
+Because Paperbat Windows executables are not code-signed yet (our application to the SignPath Foundation for free open-source code signing is under review), Windows SmartScreen or strict heuristic scanners may occasionally show an "Unknown publisher" warning on new releases.
 
-`crates/pdf-core`, `apps/cli`, and `apps/desktop/src-tauri` all compile with `#![forbid(unsafe_code)]`, and there are no C/C++ PDFium or Poppler libraries inside the binaries. Release builds turn on `overflow-checks`, fat LTO, stripping, `panic = "abort"`, and `--remap-path-prefix` so local paths and debug info stay out of shipped executables.
+To confirm a download is genuine:
 
-The desktop WebView uses a strict offline CSP (`connect-src 'self' ipc: http://ipc.localhost`). Update checking is opt-in and off by default, talks only to `github.com/TargetZero1/paperbat`, and checks every downloaded installer against `SHA256SUMS.txt` before launching an in-place upgrade. Saves are atomic (temp file then rename), and session temp folders are cleaned up when the app exits.
-
-When running `paperbat mcp`, you can sandbox agent access with these flags.
-
-| Flag | Default | What it does |
-| :--- | :---: | :--- |
-| `--read-root <DIR>` | optional, repeatable | Locks every input read inside allowed folders (blocks `..` and symlink escapes) |
-| `--write-root <DIR>` | optional, repeatable | Locks every output write inside allowed folders |
-| `--read-only` | `false` | Hides and blocks mutating tools (allows inspection and text-only OCR) |
-| `--max-file-mb <N>` | `100` | Rejects oversized input files before loading them into memory |
-
----
+- Check its SHA-256 hash against the matching `SHA256SUMS.txt` on the [GitHub Releases](https://github.com/TargetZero1/paperbat/releases/latest) page.
+- All source code and build configuration live openly in this repository under the MIT license.
 
 ## What's inside
 
@@ -243,21 +158,34 @@ When running `paperbat mcp`, you can sandbox agent access with these flags.
 | Group | Included tools |
 | :--- | :--- |
 | Editing and markup | Edit PDF text and images in place, Find &amp; Replace, Add Text, Sticky Notes, Highlights, Freehand Draw, Stamps, Diagonal Watermarks, Insert Image (plus `Ctrl+V` paste) |
-| Create and convert | Export to Word (`.docx`), Markdown (`.md`), HTML (`.html`), PNG/JPEG, Plain Text, Images to PDF, Scan to PDF (Windows WIA / Linux SANE), Offline OCR, 8 built-in offline templates |
-| Organize pages | Organize Pages Grid (drag reorder, rotate, duplicate, delete, extract), Combine/Merge, Split, Burst, Compress (`light`, `balanced`, `extreme`), Crop margins, Insert blank page, Insert pages from PDF/Word/image, Headers/Footers/Bates numbering |
-| Sign and protect | Draw/Type Signature Studio (`/SMask`), Photo signature cutout, PKCS#12 `.p12`/`.pfx` certificate signing and verification, AcroForm filler, AES-256 protect, Unlock, true content-stream Redaction, Sanitize metadata |
-| Review and inspect | Visual Compare (pixel diff + text diff), Print Preflight (`0` to `100` score), Bookmarks viewer, Comments review panel, PDF Spaces cross-file search, Quick extractive summary |
+| Create and convert | Export to Word (`.docx`), Markdown (`.md`), HTML (`.html`), PNG/JPEG, Plain Text, Images to PDF, Scan to PDF (Windows WIA / Linux SANE), Offline OCR (with in-app Arabic-script PP-OCRv5 download), 8 localized built-in templates |
+| Organize pages | Organize Pages Grid (pointer drag reorder, 15-item right-click menu, Reverse All/Selected, Move Selected to Page, range selection, rotate, duplicate, delete, extract), Combine/Merge (preserving outlines, forms, named destinations, and metadata), Split, Split by Bookmarks, Burst, Compress (`light`, `balanced`, `extreme`), Crop margins, Insert blank page, Multi-file Insert pages from PDF/Word/image, Headers/Footers/Bates numbering |
+| Sign and protect | Draw/Type Signature Studio (`/SMask`), Photo signature cutout, PKCS#12 `.p12`/`.pfx` certificate signing and verification, AcroForm filler, AES-256 protect (with configurable permissions), Unlock, true content-stream Redaction, Sanitize metadata |
+| Review and inspect | Visual Compare (pixel diff + text diff), Print Preflight (`0` to `100` score), Print Studio (Current View vector crop, 400/600 DPI), Bookmarks viewer, Comments review panel, PDF Spaces cross-file search, Quick extractive summary |
 
-### 23 MCP tools
+<details>
+<summary><b>Keyboard shortcuts and languages</b></summary>
 
-| Group | Tools |
-| :--- | :--- |
-| Read and inspect | `pdf_inspect` `pdf_extract_text` `pdf_render_page` `pdf_bookmarks` `pdf_summary` `pdf_preflight` `pdf_compare` |
-| Organize and edit | `pdf_merge` `pdf_split` `pdf_burst` `pdf_compress` `pdf_crop` `pdf_bates` `pdf_insert_blank` `pdf_insert_image` |
-| Forms, OCR, privacy | `pdf_list_forms` `pdf_fill_forms` `pdf_sanitize` `pdf_ocr` |
-| Create and export | `pdf_from_images` `pdf_export_docx` `pdf_export_md` `pdf_export_html` |
+Paperbat stays close to standard Acrobat shortcuts so your muscle memory carries straight over.
 
-### 36 CLI subcommands
+| Shortcut | Action | Shortcut | Action |
+| :--- | :--- | :--- | :--- |
+| `Ctrl+K` | Command palette | `Ctrl+,` / `Cmd+,` | Open Settings |
+| `Ctrl+O` | Open PDF | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As | `Ctrl+F` | Search document |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / Fit | `Ctrl+Shift+Plus` / `Minus` | Rotate CW / CCW |
+| `V` / `H` | Select / Hand pan | `T` / `U` / `S` / `D` | Text / Highlight / Note / Draw |
+| `←` / `→` or `PgUp` / `PgDn` | Previous / Next page | `Home` / `End` | First / Last page |
+| `Ctrl+V` / `Cmd+V` | Paste image onto page | `Ctrl+W` / `?` | Close tab / Shortcuts sheet |
+
+The interface runs in **21 languages** (`en`, `fr`, `es`, `de`, `id`, `pt`, `it`, `nl`, `pl`, `ru`, `uk`, `tr`, `vi`, `ja`, `ko`, `zh`, `hi`, `ar`, `fa`, `ckb`, `kmr`) loaded lazily from flat JSON packs, with full RTL layout for Arabic, Persian, and Kurdish Sorani plus custom `.json` pack import.
+
+</details>
+
+## CLI and MCP
+
+<details>
+<summary><b>37 CLI subcommands and PDF encryption permissions</b></summary>
 
 ```sh
 paperbat sample -o demo.pdf --pages 10
@@ -267,6 +195,7 @@ paperbat search demo.pdf "invoice"
 paperbat preflight demo.pdf --json
 paperbat summary demo.pdf --max-points 5
 paperbat ocr scan.pdf -o searchable.pdf --lang auto --dpi 300
+paperbat ocr --status
 paperbat export-docx demo.pdf -o demo.docx
 paperbat export-md demo.pdf -o demo.md
 paperbat export-html demo.pdf -o demo.html
@@ -274,6 +203,7 @@ paperbat to-images demo.pdf -o ./pages --dpi 150
 paperbat from-images -o album.pdf a.png b.jpg
 paperbat merge -o combined.pdf a.pdf b.pdf
 paperbat split demo.pdf --pages "1-2, 5" -o subset.pdf
+paperbat split-bookmarks demo.pdf -o ./chapters --max-depth 1
 paperbat burst demo.pdf --pages-per-chunk 2 -o ./chunks
 paperbat rotate demo.pdf --degrees 90 -o rotated.pdf
 paperbat compress heavy.pdf -o small.pdf --preset balanced
@@ -288,7 +218,7 @@ paperbat signatures cert-signed.pdf --json
 paperbat insert-blank demo.pdf --after 1 -o plus.pdf
 paperbat insert-file demo.pdf --file add.docx --after 1 -o merged.pdf
 paperbat insert-image demo.pdf --image logo.png -o img.pdf
-paperbat protect demo.pdf -p secret -o locked.pdf
+paperbat protect input.pdf --password "secret" -o protected.pdf --no-print --no-copy
 paperbat unlock locked.pdf -p secret -o unlocked.pdf
 paperbat sanitize demo.pdf -o clean.pdf
 paperbat compare v1.pdf v2.pdf --page 1 --diff-output diff.png
@@ -298,36 +228,127 @@ paperbat fill-forms form.pdf --field Name=Alice -o filled.pdf
 paperbat mcp
 ```
 
----
+The `protect` command accepts `--no-print`, `--no-copy`, `--no-modify`, `--no-annotate`, `--no-fill-forms`, `--no-assemble`, and `--no-high-quality-print`. Omitting these flags keeps the permissive defaults. PDF permission flags are advisory and depend on viewer enforcement; they are not DRM.
 
-## Shortcuts and desktop feel
+</details>
 
-Paperbat sticks close to standard Acrobat shortcuts so your muscle memory transfers right away.
+<details>
+<summary><b>24 MCP tools and AI agent setup</b></summary>
 
-| Shortcut | Action | Shortcut | Action |
-| :--- | :--- | :--- | :--- |
-| `Ctrl+K` | Command palette | `Ctrl+,` / `Cmd+,` | Open Settings |
-| `Ctrl+O` | Open PDF | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As | `Ctrl+F` | Search document |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / Fit | `Ctrl+Shift+Plus` / `Minus` | Rotate CW / CCW |
-| `V` / `H` | Select / Hand pan | `T` / `U` / `S` / `D` | Text / Highlight / Note / Draw |
-| `←` / `→` or `PgUp` / `PgDn` | Previous / Next page | `Home` / `End` | First / Last page |
-| `Ctrl+V` / `Cmd+V` | Paste image onto page | `Ctrl+W` / `?` | Close tab / Shortcuts sheet |
+The MCP server is opt-in, opens no network ports, and talks only over stdin/stdout while your agent is running.
 
-The UI runs in 21 languages (`en`, `fr`, `es`, `de`, `id`, `pt`, `it`, `nl`, `pl`, `ru`, `uk`, `tr`, `vi`, `ja`, `ko`, `zh`, `hi`, `ar`, `fa`, `ckb`, `kmr`) loaded lazily from flat JSON packs, with RTL support for Arabic, Persian, and Kurdish Sorani plus custom `.json` pack import. You can switch between System, Dark Studio, and Light Paper themes, hide the system tray icon or turn off close-to-tray in Settings, drag PDFs or images right onto the window, and recover unsaved sessions after a crash.
+| Group | Tools |
+| :--- | :--- |
+| Read and inspect | `pdf_inspect` `pdf_extract_text` `pdf_render_page` `pdf_bookmarks` `pdf_summary` `pdf_preflight` `pdf_compare` |
+| Organize and edit | `pdf_merge` `pdf_split` `pdf_split_bookmarks` `pdf_burst` `pdf_compress` `pdf_crop` `pdf_bates` `pdf_insert_blank` `pdf_insert_image` |
+| Forms, OCR, privacy | `pdf_list_forms` `pdf_fill_forms` `pdf_sanitize` `pdf_ocr` |
+| Create and export | `pdf_from_images` `pdf_export_docx` `pdf_export_md` `pdf_export_html` |
 
----
+Claude Code:
 
-## Architecture
+```sh
+claude mcp add --scope user paperbat -- /path/to/paperbat-cli.exe mcp --read-root /path/to/pdfs --write-root /path/to/pdfs/out
+```
 
-Everything shares one safe Rust core crate so the desktop app, CLI, and MCP server stay consistent.
+Claude Desktop, Cursor, Codex, or other stdio MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "paperbat": {
+      "command": "/path/to/paperbat-cli.exe",
+      "args": ["mcp", "--read-root", "/path/to/pdfs", "--write-root", "/path/to/pdfs/out"]
+    }
+  }
+}
+```
+
+| Flag | Default | What it does |
+| :--- | :---: | :--- |
+| `--read-root <DIR>` | optional, repeatable | Locks every input read inside allowed folders (blocks `..` and symlink escapes) |
+| `--write-root <DIR>` | optional, repeatable | Locks every output write inside allowed folders |
+| `--read-only` | `false` | Hides and blocks mutating tools (allows inspection and text-only OCR) |
+| `--max-file-mb <N>` | `100` | Rejects oversized input files before loading them into memory |
+
+</details>
+
+## Benchmarks
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/TargetZero1/paperbat/main/docs/speed.gif" width="760" alt="Benchmark chart of Paperbat CLI operations">
+</p>
+
+End-to-end CLI runs (process startup, PDF parse, and writing output), median of 3 runs after warm-up on Windows 11 x64. Reproduce with [`docs/bench.ps1`](docs/bench.ps1) and regenerate the chart with [`docs/speed_chart.py`](docs/speed_chart.py).
+
+| Operation | Median time | Details |
+| :--- | :---: | :--- |
+| Extractive summary (10 pages) | 14.6 ms | Local TF scoring, no API keys |
+| Export 10 pages to Markdown | 15.9 ms | Clean page-headed `.md` output |
+| Inspect and preflight (10 pages) | 16.5 ms | Checks fonts, image DPI, encryption, 0 to 100 score |
+| Export 10 pages to Word (`.docx`) | 17.3 ms | Pure-Rust OOXML zip builder |
+| Render page to 150 DPI PNG | 34.6 ms | Pure-Rust `hayro` CPU rasterizer |
+
+<details>
+<summary><b>All benchmark rows and package sizes</b></summary>
+
+| Item | Size or time | Details |
+| :--- | :---: | :--- |
+| Windows NSIS installer | 7.23 MB | Includes `.pdf` association, tray, 21 languages, opt-in updater |
+| Windows MSI installer | 9.38 MB | Standard Windows Installer package |
+| Windows portable desktop | 17.88 MB | Single `.exe`, runs from any folder or USB drive |
+| Windows CLI + MCP server | 12.37 MB | Includes optional pure-Rust `ocrs`/`rten` OCR engine |
+| Linux AppImage (Ubuntu 22.04+) | 86.32 MB | `GLIBC 2.35` compatible, `.zsync` delta updates, on AppImageHub |
+| Linux `.deb` package | 10.18 MB | Debian and Ubuntu package |
+| Linux CLI + MCP server | 6.23 MB | Standalone `x86_64` tarball with offline OCR |
+| Compress / AES-256 encrypt (10 pages) | 18.4 / 20.6 ms | Image downsampling and PDF 2.0 AES-256 |
+| Merge 15 pages (10 + 5 PDFs) | 22.1 ms | Keeps page tree, outlines, forms, and metadata intact |
+
+</details>
+
+## Security and privacy
+
+People open tax returns, contracts, IDs, and medical forms in PDF editors, so Paperbat keeps everything local by default. Full details live in [`SECURITY.md`](SECURITY.md).
+
+- **Memory safety:** `crates/pdf-core`, `apps/cli`, and `apps/desktop/src-tauri` all compile with `#![forbid(unsafe_code)]`, with zero C/C++ PDFium or Poppler libraries.
+- **Hardened builds and loading:** Release builds enable `overflow-checks`, fat LTO, stripping, `panic = "abort"`, and `--remap-path-prefix`. Shared PDF reads are capped at `512 MiB` so malformed oversized files fail cleanly.
+- **Offline CSP and safe saves:** The WebView enforces `connect-src 'self' ipc: http://ipc.localhost`. Saves are atomic (temp file then rename), session temp folders clear on exit, and the opt-in updater checks `SHA256SUMS.txt` strictly against `github.com/TargetZero1/paperbat`.
+
+## Community and what's next
+
+- **Questions, ideas, and feedback:** [GitHub Discussions](https://github.com/TargetZero1/paperbat/discussions)
+- **Bug reports and feature requests:** [Open an issue](https://github.com/TargetZero1/paperbat/issues/new/choose)
+- **Active tracks:** Prebuilt macOS `.dmg` releases ([#15](https://github.com/TargetZero1/paperbat/issues/15)), phased Android APK exploration ([#78](https://github.com/TargetZero1/paperbat/issues/78)), commercial-parity roadmap ([#44](https://github.com/TargetZero1/paperbat/issues/44)), and stricter default MCP roots planned for `v1.2.0` ([#67](https://github.com/TargetZero1/paperbat/issues/67)).
+- **Changes and contributing:** See [`CHANGELOG.md`](CHANGELOG.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#TargetZero1/paperbat&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=TargetZero1/paperbat&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=TargetZero1/paperbat&amp;type=Date">
+      <img alt="Star history chart for TargetZero1/paperbat" src="https://api.star-history.com/svg?repos=TargetZero1/paperbat&amp;type=Date" width="100%">
+    </picture>
+  </a>
+</p>
+
+## Contributors
+
+<p align="center">Thanks to everyone who helps build, test, and translate Paperbat.</p>
+<p align="center">
+  <a href="https://github.com/TargetZero1/paperbat/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=TargetZero1/paperbat" alt="Paperbat contributors">
+  </a>
+</p>
+
+## For developers
 
 ```mermaid
 flowchart LR
     subgraph Surfaces
         UI["Desktop Studio<br/>Tauri 2 + Leptos WASM"]
-        CLI["paperbat CLI<br/>36 subcommands"]
-        MCP["MCP Server<br/>23 stdio tools"]
+        CLI["paperbat CLI<br/>37 subcommands"]
+        MCP["MCP Server<br/>24 stdio tools"]
     end
 
     subgraph Core["crates/pdf-core (forbid unsafe_code)"]
@@ -344,17 +365,13 @@ flowchart LR
 ```text
 paperbat/
 ├── crates/pdf-core/           Shared pure-Rust PDF engine
-├── apps/cli/                  CLI binary and 23-tool stdio MCP server
+├── apps/cli/                  CLI binary and 24-tool stdio MCP server
 ├── apps/desktop/src-ui/       Pure-Rust Leptos WASM UI (21 JSON locales)
 ├── apps/desktop/src-tauri/    Tauri 2 native shell, tray, printing, updater
 ├── packaging/                 Winget, Scoop, Chocolatey, AUR, Flatpak manifests
-├── scripts/                   macOS build helper and AppImage zsync repackager
-└── docs/                      Benchmarks, chart generator, screenshot script
+├── scripts/                   macOS build, AppImage zsync, and website generator
+└── docs/                      Static website, benchmarks, chart & screenshot scripts
 ```
-
----
-
-## Building from source
 
 Requires Rust 1.94+ (Edition 2024). No Node.js or npm needed.
 
@@ -369,28 +386,6 @@ cd apps/desktop/src-tauri
 cargo tauri dev
 cargo tauri build
 ```
-
----
-
-## What's next
-
-Right now we are working on optional Arabic-script offline OCR using PaddleOCR PP-OCRv5 models inside our `rten` path ([#43](https://github.com/TargetZero1/paperbat/issues/43)), plus prebuilt macOS `.dmg` releases for Apple Silicon and Intel ([#15](https://github.com/TargetZero1/paperbat/issues/15)). Community roadmap ideas like bookmark editing, table/Excel export, expanded annotations, and better PDF-to-Word fidelity are being tracked in [#44](https://github.com/TargetZero1/paperbat/issues/44).
-
-If you want to pitch in, check [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CHANGELOG.md`](CHANGELOG.md).
-
----
-
-## Star history
-
-<a href="https://star-history.com/#TargetZero1/paperbat&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=TargetZero1/paperbat&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=TargetZero1/paperbat&type=Date">
-    <img alt="Star history chart" src="https://api.star-history.com/svg?repos=TargetZero1/paperbat&type=Date" width="600">
-  </picture>
-</a>
-
----
 
 ## License
 

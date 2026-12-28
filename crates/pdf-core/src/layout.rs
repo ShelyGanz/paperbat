@@ -25,7 +25,7 @@
 use crate::rtl::{fix_rtl_line, is_rtl_dominant, visual_to_logical};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use unicode_bidi::BidiClass;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,19 +68,105 @@ fn num(obj: Option<&Object>) -> f32 {
     }
 }
 
-/// Decode a show-text operand list into (text, TJ adjustment in em).
+/// Per-CID advance widths (in em units, i.e. `/W` divided by 1000) for a Type0 font.
+#[derive(Debug, Clone)]
+struct CidFontWidths {
+    widths: HashMap<u16, f32>,
+    default_w: f32,
+}
+
+impl CidFontWidths {
+    fn width_em(&self, cid: u16) -> f32 {
+        self.widths.get(&cid).copied().unwrap_or(self.default_w)
+    }
+}
+
+fn resolve_array_ref<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a [Object]> {
+    match obj {
+        Object::Array(arr) => Some(arr.as_slice()),
+        Object::Reference(id) => doc
+            .get_object(*id)
+            .ok()
+            .and_then(|o| o.as_array().ok())
+            .map(Vec::as_slice),
+        _ => None,
+    }
+}
+
+fn parse_cid_font_widths(doc: &Document, font_dict: &Dictionary) -> Option<CidFontWidths> {
+    if font_dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) != Some(b"Type0") {
+        return None;
+    }
+    let desc_entry = font_dict.get(b"DescendantFonts").ok()?;
+    let desc_arr = resolve_array_ref(doc, desc_entry)?;
+    let cid_dict = resolve_dict_ref(doc, desc_arr.first()?)?;
+    let default_w = cid_dict
+        .get(b"DW")
+        .ok()
+        .map(|o| num(Some(o)))
+        .filter(|&w| w.is_finite() && w > 0.0)
+        .unwrap_or(1000.0)
+        / 1000.0;
+
+    let mut widths = HashMap::new();
+    if let Ok(w_entry) = cid_dict.get(b"W")
+        && let Some(arr) = resolve_array_ref(doc, w_entry)
+    {
+        let mut i = 0;
+        while i + 1 < arr.len() {
+            let c_first = num(arr.get(i)).max(0.0) as u16;
+            if let Some(ws) = resolve_array_ref(doc, &arr[i + 1]) {
+                for (off, w) in ws.iter().enumerate() {
+                    if let Some(cid) = c_first.checked_add(off as u16) {
+                        widths.insert(cid, num(Some(w)) / 1000.0);
+                    }
+                }
+                i += 2;
+            } else if i + 2 < arr.len() {
+                let c_last = (num(arr.get(i + 1)).max(0.0) as u16).min(c_first.saturating_add(4096));
+                let w = num(arr.get(i + 2)) / 1000.0;
+                for cid in c_first..=c_last {
+                    widths.insert(cid, w);
+                }
+                i += 3;
+            } else {
+                break;
+            }
+        }
+    }
+
+    Some(CidFontWidths { widths, default_w })
+}
+
+/// Decode a show-text operand list into (text, TJ adjustment in em, optional exact Type0 width in em).
 fn decode_operands(
     encoding: &lopdf::Encoding,
+    cid_widths: Option<&CidFontWidths>,
     operands: &[Object],
     text: &mut String,
     adjust_em: &mut f32,
+    exact_em: &mut Option<f32>,
 ) {
     for operand in operands {
         match operand {
             Object::String(bytes, _) => {
                 let _ = encoding.write_to_string(bytes, text);
+                if let Some(cw) = cid_widths
+                    && bytes.len() >= 2
+                    && bytes.len().is_multiple_of(2)
+                {
+                    let sum = bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| cw.width_em(u16::from_be_bytes(*c)))
+                        .sum::<f32>();
+                    *exact_em = Some(exact_em.unwrap_or(0.0) + sum);
+                }
             }
-            Object::Array(arr) => decode_operands(encoding, arr, text, adjust_em),
+            Object::Array(arr) => {
+                decode_operands(encoding, cid_widths, arr, text, adjust_em, exact_em);
+            }
             Object::Integer(i) => *adjust_em += -(*i as f32) / 1000.0,
             Object::Real(r) => *adjust_em += -(*r as f32) / 1000.0,
             _ => {}
@@ -122,6 +208,22 @@ fn is_single_grapheme(text: &str) -> bool {
     text.chars().filter(|&c| !is_combining_or_format(c)).count() <= 1
 }
 
+/// True for a single base glyph or a 2-codepoint Arabic Lam-Alef ligature glyph.
+fn is_single_rtl_glyph(text: &str) -> bool {
+    if is_single_grapheme(text) {
+        return true;
+    }
+    let mut it = text.chars().filter(|&c| !is_combining_or_format(c));
+    matches!(
+        (it.next(), it.next(), it.next()),
+        (
+            Some('\u{0644}'),
+            Some('\u{0627}' | '\u{0623}' | '\u{0625}' | '\u{0622}'),
+            None
+        )
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn extract_stream_fragments(
     doc: &Document,
@@ -144,6 +246,10 @@ fn extract_stream_fragments(
         .iter()
         .filter_map(|(name, fd)| fd.get_font_encoding(doc).ok().map(|e| (name.clone(), e)))
         .collect();
+    let cid_widths_map: BTreeMap<Vec<u8>, CidFontWidths> = merged_fonts
+        .iter()
+        .filter_map(|(name, fd)| parse_cid_font_widths(doc, fd).map(|w| (name.clone(), w)))
+        .collect();
     let mut ctm_stack: Vec<Matrix> = Vec::new();
     let mut ctm = initial_ctm;
     let mut tm = IDENTITY;
@@ -154,20 +260,23 @@ fn extract_stream_fragments(
     let mut word_spacing = 0.0f32;
     let mut h_scale = 100.0f32;
     let mut encoding: Option<&lopdf::Encoding> = None;
+    let mut active_widths: Option<&CidFontWidths> = None;
 
     macro_rules! show {
         ($operands:expr) => {{
             if let Some(enc) = encoding {
                 let mut text = String::new();
                 let mut adjust_em = 0.0f32;
-                decode_operands(enc, $operands, &mut text, &mut adjust_em);
+                let mut exact_em: Option<f32> = None;
+                decode_operands(enc, active_widths, $operands, &mut text, &mut adjust_em, &mut exact_em);
                 if !text.is_empty() {
                     let origin = multiply(tm, ctm);
                     let scale_x =
                         (origin[0] * origin[0] + origin[1] * origin[1]).sqrt().max(0.01);
                     let chars = text.chars().count() as f32;
                     let spaces = text.matches(' ').count() as f32;
-                    let advance = (chars * 0.52 * font_size + adjust_em * font_size
+                    let base_em = exact_em.unwrap_or(chars * 0.52);
+                    let advance = (base_em * font_size + adjust_em * font_size
                         + char_spacing * chars
                         + word_spacing * spaces)
                         * (h_scale / 100.0);
@@ -276,6 +385,7 @@ fn extract_stream_fragments(
             "Tf" => {
                 if let Some(name) = ops.first().and_then(|o| o.as_name().ok()) {
                     encoding = encodings.get(name);
+                    active_widths = cid_widths_map.get(name);
                 }
                 font_size = num(ops.get(1)).abs().max(1.0);
             }
@@ -368,7 +478,7 @@ fn assemble_line(mut frags: Vec<&TextFragment>) -> String {
     let has_rtl = crate::rtl::has_rtl_chars(&joined);
     let rtl = is_rtl_dominant(&joined);
     let non_space_len = non_space.len();
-    let single_glyph = non_space_len > 1 && non_space.iter().all(|f| is_single_grapheme(&f.text));
+    let single_glyph = non_space_len > 1 && non_space.iter().all(|f| is_single_rtl_glyph(&f.text));
 
     // Glyph-level RTL fragments sorted in visual left-to-right order can be
     // converted directly from visual to logical order without heuristic flips.
@@ -522,7 +632,8 @@ fn assemble_line(mut frags: Vec<&TextFragment>) -> String {
         return line.trim().to_string();
     }
 
-    let mut ordered = non_space;
+    let has_explicit_space = rtl && frags.iter().any(|f| f.is_space);
+    let mut ordered = if rtl { frags } else { non_space };
     ordered.sort_by(|a, b| {
         if rtl {
             b.x.partial_cmp(&a.x).unwrap_or(std::cmp::Ordering::Equal)
@@ -532,7 +643,8 @@ fn assemble_line(mut frags: Vec<&TextFragment>) -> String {
     });
     if rtl && non_space_len > 1 {
         let ltr_frag = |f: &TextFragment| {
-            !f.text.trim().is_empty()
+            !f.is_space
+                && !f.text.trim().is_empty()
                 && f.text.chars().all(|c| {
                     c.is_ascii_alphanumeric()
                         || ('\u{0660}'..='\u{0669}').contains(&c)
@@ -557,6 +669,12 @@ fn assemble_line(mut frags: Vec<&TextFragment>) -> String {
     let mut line = String::new();
     let mut prev: Option<&TextFragment> = None;
     for frag in ordered {
+        if frag.is_space {
+            if !line.is_empty() && !line.ends_with(' ') {
+                line.push(' ');
+            }
+            continue;
+        }
         if let Some(p) = prev {
             let gap = if rtl {
                 p.x - (frag.x + frag.width)
@@ -570,19 +688,26 @@ fn assemble_line(mut frags: Vec<&TextFragment>) -> String {
                 }
                 line.push_str("| ");
             } else if !line.ends_with(' ') && !frag.text.starts_with(' ') {
-                let boundary_space = line.chars().last().is_some_and(|a| {
-                    frag.text.chars().next().is_some_and(|b| {
-                        (a.is_alphabetic() && b.is_ascii_digit())
-                            || (a.is_ascii_digit() && b.is_alphabetic())
-                    })
-                });
-                if gap > size * 0.4 || boundary_space {
+                let boundary_space = !has_explicit_space
+                    && line.chars().last().is_some_and(|a| {
+                        frag.text.chars().next().is_some_and(|b| {
+                            (a.is_alphabetic() && b.is_ascii_digit())
+                                || (a.is_ascii_digit() && b.is_alphabetic())
+                        })
+                    });
+                let space_thresh = if has_explicit_space { 0.85 } else { 0.4 };
+                if gap > size * space_thresh || boundary_space {
                     line.push(' ');
                 }
             }
         }
         if non_space_len > 1 {
-            line.push_str(&fix_rtl_line(frag.text.trim()));
+            let trimmed = frag.text.trim();
+            if rtl && is_single_rtl_glyph(trimmed) {
+                line.push_str(trimmed);
+            } else {
+                line.push_str(&fix_rtl_line(trimmed));
+            }
         } else {
             line.push_str(&frag.text);
         }
@@ -787,5 +912,60 @@ mod tests {
             x += 6.0;
         }
         assert_eq!(fragments_to_text(&frags), "سلام دنیا ۱۴۰۵");
+    }
+
+    #[test]
+    fn mixed_rtl_line_keeps_spaces_and_lam_alef_ligatures() {
+        // Simulated invoice total line: "المبلغ المستحق | $4,700.00"
+        let mut x = 500.0;
+        let mut frags = Vec::new();
+        for ch in [
+            "ا", "ل", "م", "ب", "ل", "غ", " ", "ا", "ل", "م", "س", "ت", "ح", "ق",
+        ] {
+            frags.push(frag(ch, x, 720.0));
+            x -= 6.0;
+        }
+        frags.push(frag("$4,700.00", 80.0, 720.0));
+        assert_eq!(fragments_to_text(&frags), "المبلغ المستحق | $4,700.00");
+
+        // Simulated line containing a 2-codepoint Lam-Alef ligature ("لإ") and a multi-char LTR cell.
+        let mut x = 500.0;
+        let mut frags = Vec::new();
+        for ch in ["ت", "ا", "ر", "ي", "خ", " ", "ا", "لإ", "ص", "د", "ا", "ر"] {
+            frags.push(frag(ch, x, 720.0));
+            x -= 6.0;
+        }
+        frags.push(frag("INV-2026-001", 80.0, 720.0));
+        assert_eq!(fragments_to_text(&frags), "تاريخ الإصدار | INV-2026-001");
+    }
+
+    #[test]
+    fn parses_type0_cid_font_widths_both_forms() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.5");
+        let w_arr = Object::Array(vec![
+            1i64.into(),
+            Object::Array(vec![500i64.into(), 1000i64.into()]),
+            10i64.into(),
+            12i64.into(),
+            750i64.into(),
+        ]);
+        let cid_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "CIDFontType2",
+            "DW" => 600i64,
+            "W" => w_arr,
+        });
+        let type0 = dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "DescendantFonts" => vec![Object::Reference(cid_id)],
+        };
+        let cw = parse_cid_font_widths(&doc, &type0).expect("should parse Type0 widths");
+        assert!((cw.width_em(1) - 0.5).abs() < 1e-6);
+        assert!((cw.width_em(2) - 1.0).abs() < 1e-6);
+        assert!((cw.width_em(10) - 0.75).abs() < 1e-6);
+        assert!((cw.width_em(12) - 0.75).abs() < 1e-6);
+        assert!((cw.width_em(99) - 0.6).abs() < 1e-6);
     }
 }

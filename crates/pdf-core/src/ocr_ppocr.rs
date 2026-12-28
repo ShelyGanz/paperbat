@@ -1,8 +1,13 @@
 //! PP-OCRv5 Arabic-script OCR runner inside `pdf-core` behind the `ocr` feature.
 //! Models stay optional outside the binary and are discovered from the local models folder only.
 
+#[cfg(feature = "ocr")]
 use crate::ocr::OcrWord;
+#[cfg(feature = "ocr")]
 use crate::{PdfError, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// File name of the shared text detection model inside the models folder.
@@ -29,15 +34,30 @@ pub const PPOCR_PACK_SHA256: &[(&str, &str)] = &[
         "94a6a0a0425f2b5f08b5df72086f2d72abe40f1d22f6d12d2cd83674f11f2ff3",
     ),
 ];
+/// Verified `(filename, size in bytes)` entries for the `ocr-models-v1` release pack,
+/// in the same order as [`PPOCR_PACK_SHA256`].
+pub const PPOCR_PACK_SIZES: &[(&str, u64)] = &[
+    (PPOCR_DET_MODEL_FILE, 4_826_518),
+    (PPOCR_ARABIC_REC_MODEL_FILE, 7_998_947),
+    (PPOCR_ORI_MODEL_FILE, 1_019_454),
+];
+/// Total size in bytes of the full `ocr-models-v1` pack (about 13.2 MiB).
+pub const PPOCR_PACK_TOTAL_BYTES: u64 = 13_844_919;
 
 // Detector parameters tuned on Arabic pages (BENCHMARK 2026-12-27).
+#[cfg(feature = "ocr")]
 const DET_LIMIT_SIDE_LEN: f32 = 1600.0;
+#[cfg(feature = "ocr")]
 const DET_THRESH: f32 = 0.3;
+#[cfg(feature = "ocr")]
 const DET_BOX_THRESH: f32 = 0.6;
+#[cfg(feature = "ocr")]
 const DET_UNCLIP_RATIO: f32 = 1.8;
+#[cfg(feature = "ocr")]
 const REC_HEIGHT: u32 = 48;
 
 /// Official Arabic recognition dictionary: 747 entries matching `inference.yml`.
+#[cfg(any(feature = "ocr", test))]
 const ARABIC_DICT: [&str; 747] = [
     "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2", "3",
     "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "A", "B", "C", "D", "E", "F", "G",
@@ -90,8 +110,71 @@ pub fn has_ppocr_arabic_pack(dir: &Path) -> bool {
     dir.join(PPOCR_DET_MODEL_FILE).is_file() && dir.join(PPOCR_ARABIC_REC_MODEL_FILE).is_file()
 }
 
+/// Per-user folder the desktop app downloads the PP-OCR pack into:
+/// `%LOCALAPPDATA%\Paperbat\ocr-models` on Windows,
+/// `~/Library/Application Support/Paperbat/ocr-models` on macOS, and
+/// `$XDG_DATA_HOME/paperbat/ocr-models` (or `~/.local/share/paperbat/ocr-models`)
+/// on Linux. `None` when the platform base folder cannot be determined.
+pub fn ppocr_user_models_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        user_models_dir_for(
+            "windows",
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            None,
+            None,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        user_models_dir_for(
+            "macos",
+            None,
+            std::env::var_os("HOME").map(PathBuf::from),
+            None,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        user_models_dir_for(
+            "linux",
+            None,
+            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        )
+    }
+}
+
+/// Pure path builder behind [`ppocr_user_models_dir`], split out for tests.
+fn user_models_dir_for(
+    platform: &str,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    match platform {
+        "windows" => local_app_data.map(|base| base.join("Paperbat").join("ocr-models")),
+        "macos" => home.map(|base| {
+            base.join("Library")
+                .join("Application Support")
+                .join("Paperbat")
+                .join("ocr-models")
+        }),
+        _ => {
+            let base = match xdg_data_home {
+                Some(dir) if dir.is_absolute() || dir.to_str().is_some_and(|s| s.starts_with('/')) => {
+                    Some(dir)
+                }
+                _ => home.map(|h| h.join(".local").join("share")),
+            };
+            base.map(|base| base.join("paperbat").join("ocr-models"))
+        }
+    }
+}
+
 /// Locate the PP-OCR models directory: explicit path, then `PAPERBAT_OCR_MODELS`,
-/// then `ocr-models` next to the executable.
+/// then the per-user download folder ([`ppocr_user_models_dir`]), then
+/// `ocr-models` next to the executable.
 pub fn resolve_ppocr_models_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return has_ppocr_arabic_pack(p).then(|| p.to_path_buf());
@@ -102,6 +185,11 @@ pub fn resolve_ppocr_models_dir(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    if let Some(p) = ppocr_user_models_dir()
+        && has_ppocr_arabic_pack(&p)
+    {
+        return Some(p);
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -111,6 +199,132 @@ pub fn resolve_ppocr_models_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// SHA-256 of a file as lowercase hex, streamed so large models stay out of memory.
+/// `None` when the file cannot be read.
+pub fn sha256_file_hex(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// True only when `path` exists and its SHA-256 equals `expected_sha256`
+/// (compared case-insensitively). A missing, unreadable, or corrupt file is `false`.
+pub fn verify_ppocr_file(path: &Path, expected_sha256: &str) -> bool {
+    sha256_file_hex(path).is_some_and(|actual| actual.eq_ignore_ascii_case(expected_sha256))
+}
+
+/// One pack file as found on disk inside a models folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PpocrPackFileStatus {
+    pub name: String,
+    pub present: bool,
+    /// Present with the exact expected size and a matching SHA-256.
+    pub verified: bool,
+    /// Actual size on disk in bytes; `0` when absent.
+    pub size: u64,
+}
+
+/// Install state of the optional PP-OCR Arabic-script model pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PpocrPackStatus {
+    /// Both required models (detection + Arabic recognition) are present.
+    pub installed: bool,
+    /// The optional text-line orientation model is present.
+    pub orientation_installed: bool,
+    /// Every pack file is present and matches its embedded SHA-256.
+    pub verified: bool,
+    /// Folder the status was read from (the download target when nothing is installed).
+    pub models_dir: Option<String>,
+    /// Expected size of the full pack in bytes ([`PPOCR_PACK_TOTAL_BYTES`]).
+    pub total_bytes: u64,
+    pub files: Vec<PpocrPackFileStatus>,
+}
+
+impl Default for PpocrPackStatus {
+    fn default() -> Self {
+        Self {
+            installed: false,
+            orientation_installed: false,
+            verified: false,
+            models_dir: None,
+            total_bytes: PPOCR_PACK_TOTAL_BYTES,
+            files: PPOCR_PACK_SIZES
+                .iter()
+                .map(|(name, _)| PpocrPackFileStatus {
+                    name: (*name).to_string(),
+                    present: false,
+                    verified: false,
+                    size: 0,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Report the pack state for the folder [`resolve_ppocr_models_dir`] picks, or —
+/// when no complete pack exists anywhere — for the explicit folder if one was
+/// given, else the per-user download folder, so partial downloads still show.
+/// Present files are hashed, so this reads up to the full pack size.
+pub fn ppocr_pack_status(explicit: Option<&Path>) -> PpocrPackStatus {
+    let dir = resolve_ppocr_models_dir(explicit)
+        .or_else(|| explicit.map(Path::to_path_buf))
+        .or_else(ppocr_user_models_dir)
+        .or_else(|| std::env::var_os("PAPERBAT_OCR_MODELS").map(PathBuf::from));
+    match dir {
+        Some(dir) => ppocr_pack_status_in(&dir, PPOCR_PACK_SHA256, PPOCR_PACK_SIZES),
+        None => PpocrPackStatus::default(),
+    }
+}
+
+/// Pack status of one concrete folder against an expected `(name, sha256)` /
+/// `(name, size)` table; split out so tests can use a synthetic pack.
+fn ppocr_pack_status_in(
+    dir: &Path,
+    pack_sha256: &[(&str, &str)],
+    pack_sizes: &[(&str, u64)],
+) -> PpocrPackStatus {
+    let files: Vec<PpocrPackFileStatus> = pack_sha256
+        .iter()
+        .map(|(name, sha)| {
+            let path = dir.join(name);
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let present = path.is_file();
+            let expected_size = pack_sizes.iter().find(|(n, _)| n == name).map(|(_, s)| *s);
+            // A size mismatch already proves the hash differs; skip hashing then.
+            let verified = present && expected_size == Some(size) && verify_ppocr_file(&path, sha);
+            PpocrPackFileStatus {
+                name: (*name).to_string(),
+                present,
+                verified,
+                size: if present { size } else { 0 },
+            }
+        })
+        .collect();
+    let present_of = |name: &str| files.iter().any(|f| f.name == name && f.present);
+    PpocrPackStatus {
+        installed: present_of(PPOCR_DET_MODEL_FILE) && present_of(PPOCR_ARABIC_REC_MODEL_FILE),
+        orientation_installed: present_of(PPOCR_ORI_MODEL_FILE),
+        verified: !files.is_empty() && files.iter().all(|f| f.verified),
+        models_dir: Some(dir.to_string_lossy().into_owned()),
+        total_bytes: pack_sizes.iter().map(|(_, s)| *s).sum(),
+        files,
+    }
 }
 
 /// Returns true when `lang` targets an Arabic-script language handled by this pack.
@@ -399,6 +613,7 @@ impl PpOcrEngine {
 }
 
 /// Rotate an image by 180 degrees (orientation correction for upside-down lines).
+#[cfg(any(feature = "ocr", test))]
 fn rotate_180(image: &image::RgbImage) -> image::RgbImage {
     let (w, h) = (image.width(), image.height());
     let mut out = image::RgbImage::new(w, h);
@@ -411,6 +626,7 @@ fn rotate_180(image: &image::RgbImage) -> image::RgbImage {
 }
 
 /// Horizontal extent `(min_x, max_x)` of a quad.
+#[cfg(any(feature = "ocr", test))]
 fn quad_x_range(quad: &[(f32, f32); 4]) -> (f32, f32) {
     quad.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
         (lo.min(p.0), hi.max(p.0))
@@ -420,6 +636,7 @@ fn quad_x_range(quad: &[(f32, f32); 4]) -> (f32, f32) {
 /// Order line quads in reading order: right column first (RTL), then top to
 /// bottom. A vertical gutter no line crosses splits columns recursively;
 /// full-width lines act as separators between column blocks.
+#[cfg(any(feature = "ocr", test))]
 fn order_line_quads(quads: Vec<[(f32, f32); 4]>, page_width: f32) -> Vec<[(f32, f32); 4]> {
     if quads.len() < 2 {
         return quads;
@@ -503,11 +720,13 @@ fn order_line_quads(quads: Vec<[(f32, f32); 4]>, page_width: f32) -> Vec<[(f32, 
 }
 
 /// Vertical center of a quad used to sort lines from top to bottom.
+#[cfg(any(feature = "ocr", test))]
 fn center_y(quad: &[(f32, f32); 4]) -> f32 {
     quad.iter().map(|p| p.1).sum::<f32>() / 4.0
 }
 
 /// DB post-processing: connected components, minimum-area rectangle, and unclip expansion.
+#[cfg(feature = "ocr")]
 fn db_post_process(prob: &[f32], w: usize, h: usize) -> Vec<[(f32, f32); 4]> {
     let mut visited = vec![false; w * h];
     let mut quads = Vec::new();
@@ -565,6 +784,7 @@ fn db_post_process(prob: &[f32], w: usize, h: usize) -> Vec<[(f32, f32); 4]> {
 }
 
 /// Convex hull of component points via Andrew's monotone chain.
+#[cfg(feature = "ocr")]
 fn convex_hull(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let mut pts: Vec<(f32, f32)> = points.to_vec();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -596,6 +816,7 @@ fn convex_hull(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 }
 
 /// Smallest rotated bounding rectangle by rotating onto each convex hull edge.
+#[cfg(feature = "ocr")]
 fn min_area_rect(points: &[(f32, f32)]) -> Option<[(f32, f32); 4]> {
     // Subsample dense components so large pages stay fast.
     let step = (points.len() / 4000).max(1);
@@ -635,12 +856,14 @@ fn min_area_rect(points: &[(f32, f32)]) -> Option<[(f32, f32); 4]> {
 }
 
 /// Side lengths `(width, height)` of a rotated rectangle.
+#[cfg(feature = "ocr")]
 fn rect_size(rect: &[(f32, f32); 4]) -> (f32, f32) {
     let d = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
     (d(rect[0], rect[1]), d(rect[1], rect[2]))
 }
 
 /// Expand a rotated rectangle outward by `dist` on every side around its center.
+#[cfg(feature = "ocr")]
 fn expand_rect(rect: &[(f32, f32); 4], dist: f32) -> [(f32, f32); 4] {
     let cx = rect.iter().map(|p| p.0).sum::<f32>() / 4.0;
     let cy = rect.iter().map(|p| p.1).sum::<f32>() / 4.0;
@@ -672,6 +895,7 @@ fn expand_rect(rect: &[(f32, f32); 4], dist: f32) -> [(f32, f32); 4] {
 
 /// Order quad corners as `[top-left, top-right, bottom-right, bottom-left]`,
 /// always returning four distinct corners even on 45-degree rotated squares.
+#[cfg(any(feature = "ocr", test))]
 fn order_quad(quad: [(f32, f32); 4]) -> [(f32, f32); 4] {
     let mut by_sum = quad;
     by_sum.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
@@ -686,6 +910,7 @@ fn order_quad(quad: [(f32, f32); 4]) -> [(f32, f32); 4] {
 }
 
 /// Crop a tilted quad into an upright image using bilinear interpolation.
+#[cfg(any(feature = "ocr", test))]
 fn quad_crop(image: &image::RgbImage, quad: &[(f32, f32); 4]) -> Option<image::RgbImage> {
     if image.width() == 0 || image.height() == 0 {
         return None;
@@ -723,6 +948,7 @@ fn quad_crop(image: &image::RgbImage, quad: &[(f32, f32); 4]) -> Option<image::R
 }
 
 /// Sample a pixel with bilinear interpolation, clamping coordinates inside `image`.
+#[cfg(any(feature = "ocr", test))]
 fn sample_bilinear(image: &image::RgbImage, x: f32, y: f32) -> image::Rgb<u8> {
     if image.width() == 0 || image.height() == 0 {
         return image::Rgb([255, 255, 255]);
@@ -749,6 +975,7 @@ fn sample_bilinear(image: &image::RgbImage, x: f32, y: f32) -> image::Rgb<u8> {
 }
 
 /// Resize an RGB image with bilinear interpolation and no extra dependencies.
+#[cfg(feature = "ocr")]
 fn resize_bilinear(image: &image::RgbImage, nw: u32, nh: u32) -> image::RgbImage {
     if image.width() == nw && image.height() == nh {
         return image.clone();
@@ -773,6 +1000,7 @@ fn resize_bilinear(image: &image::RgbImage, nw: u32, nh: u32) -> image::RgbImage
 }
 
 /// Compute an adaptive ink threshold from the 90th-percentile background luminance.
+#[cfg(any(feature = "ocr", test))]
 fn ink_threshold(crop: &image::RgbImage) -> u32 {
     if crop.width() == 0 || crop.height() == 0 {
         return 180;
@@ -788,6 +1016,7 @@ fn ink_threshold(crop: &image::RgbImage) -> u32 {
 }
 
 /// Split a line crop into word segments using vertical projection with adaptive thresholds.
+#[cfg(any(feature = "ocr", test))]
 fn word_segments(crop: &image::RgbImage) -> Vec<(u32, u32)> {
     let (w, h) = (crop.width(), crop.height());
     if w == 0 || h == 0 {
@@ -840,6 +1069,7 @@ fn word_segments(crop: &image::RgbImage) -> Vec<(u32, u32)> {
 }
 
 /// Crop a horizontal column slice `[x0, x1)` for a single word segment.
+#[cfg(any(feature = "ocr", test))]
 fn crop_columns(crop: &image::RgbImage, x0: u32, x1: u32) -> image::RgbImage {
     let x0 = x0.min(crop.width());
     let x1 = x1.min(crop.width());
@@ -856,6 +1086,7 @@ fn crop_columns(crop: &image::RgbImage, x0: u32, x1: u32) -> image::RgbImage {
 }
 
 /// Trim empty vertical rows around ink since the recognizer is sensitive to tight crops.
+#[cfg(feature = "ocr")]
 fn trim_vertical_whitespace(crop: &image::RgbImage) -> image::RgbImage {
     if crop.width() == 0 || crop.height() == 0 {
         return crop.clone();
@@ -884,6 +1115,7 @@ fn trim_vertical_whitespace(crop: &image::RgbImage) -> image::RgbImage {
 }
 
 /// Greedy CTC decoder with mean per-character confidence of the kept classes.
+#[cfg(any(feature = "ocr", test))]
 fn ctc_decode_with_confidence(vals: &[f32], seq: usize, classes: usize) -> (String, Option<f32>) {
     if classes == 0 || seq.checked_mul(classes).is_none_or(|n| n > vals.len()) {
         return (String::new(), None);
@@ -1182,5 +1414,176 @@ mod tests {
         );
         assert!(!text.trim().is_empty());
         assert!(!words.is_empty());
+    }
+
+    fn pack_test_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("paperbat-ppocr-pack-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create pack test dir");
+        dir
+    }
+
+    // Synthetic pack: real file names, known contents, hashes, and sizes.
+    const TEST_PACK_SHA256: &[(&str, &str)] = &[
+        (
+            PPOCR_DET_MODEL_FILE,
+            "99c09b3f09a17b1f626545eb1b8f732bd3bf621a603b6a948fb271dba7784585",
+        ),
+        (
+            PPOCR_ARABIC_REC_MODEL_FILE,
+            "3958092ac074021bc1fb33aa9a01ca1e182d1712b0ffd5212f069402105623ef",
+        ),
+        (
+            PPOCR_ORI_MODEL_FILE,
+            "0425d1a87f5207a13daf1d3f86e03188753352f08b1c3ffcff265145ef1f1705",
+        ),
+    ];
+    const TEST_PACK_SIZES: &[(&str, u64)] = &[
+        (PPOCR_DET_MODEL_FILE, 9),
+        (PPOCR_ARABIC_REC_MODEL_FILE, 9),
+        (PPOCR_ORI_MODEL_FILE, 9),
+    ];
+
+    fn write_test_pack(dir: &Path, files: &[(&str, &[u8])]) {
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).expect("write pack file");
+        }
+    }
+
+    #[test]
+    fn pack_sizes_sum_to_total() {
+        let sum: u64 = PPOCR_PACK_SIZES.iter().map(|(_, s)| *s).sum();
+        assert_eq!(sum, PPOCR_PACK_TOTAL_BYTES);
+        assert_eq!(PPOCR_PACK_SIZES.len(), PPOCR_PACK_SHA256.len());
+        for ((sha_name, _), (size_name, _)) in PPOCR_PACK_SHA256.iter().zip(PPOCR_PACK_SIZES) {
+            assert_eq!(sha_name, size_name);
+        }
+    }
+
+    #[test]
+    fn verify_ppocr_file_accepts_matching_hash_and_rejects_corrupt() {
+        let dir = pack_test_dir("verify");
+        let path = dir.join("model.onnx");
+        std::fs::write(&path, b"abc").expect("write model");
+        // SHA-256("abc"), the well-known test vector.
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_ppocr_file(&path, expected));
+        assert!(verify_ppocr_file(&path, &expected.to_ascii_uppercase()));
+        std::fs::write(&path, b"abd").expect("corrupt model");
+        assert!(!verify_ppocr_file(&path, expected));
+        assert!(!verify_ppocr_file(&dir.join("missing.onnx"), expected));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_status_missing_partial_and_unverified() {
+        let dir = pack_test_dir("partial");
+        let empty = ppocr_pack_status_in(&dir, TEST_PACK_SHA256, TEST_PACK_SIZES);
+        assert!(!empty.installed && !empty.orientation_installed && !empty.verified);
+        assert_eq!(empty.total_bytes, 27);
+        assert!(empty.files.iter().all(|f| !f.present && f.size == 0));
+
+        // Detection only: present but the pack is not installed yet.
+        write_test_pack(&dir, &[(PPOCR_DET_MODEL_FILE, b"det-model")]);
+        let partial = ppocr_pack_status_in(&dir, TEST_PACK_SHA256, TEST_PACK_SIZES);
+        assert!(!partial.installed && !partial.verified);
+        assert!(partial.files[0].present && partial.files[0].verified);
+        assert!(!partial.files[1].present);
+
+        // Required pair present with wrong bytes: installed, never verified.
+        write_test_pack(
+            &dir,
+            &[
+                (PPOCR_DET_MODEL_FILE, b"det-modeX"),
+                (PPOCR_ARABIC_REC_MODEL_FILE, b"rec-model"),
+            ],
+        );
+        let unverified = ppocr_pack_status_in(&dir, TEST_PACK_SHA256, TEST_PACK_SIZES);
+        assert!(unverified.installed && !unverified.orientation_installed);
+        assert!(!unverified.verified);
+        assert!(unverified.files[0].present && !unverified.files[0].verified);
+        assert!(unverified.files[1].verified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_status_full_pack_is_verified() {
+        let dir = pack_test_dir("full");
+        write_test_pack(
+            &dir,
+            &[
+                (PPOCR_DET_MODEL_FILE, b"det-model"),
+                (PPOCR_ARABIC_REC_MODEL_FILE, b"rec-model"),
+                (PPOCR_ORI_MODEL_FILE, b"ori-model"),
+            ],
+        );
+        let status = ppocr_pack_status_in(&dir, TEST_PACK_SHA256, TEST_PACK_SIZES);
+        assert!(status.installed && status.orientation_installed && status.verified);
+        assert!(
+            status
+                .files
+                .iter()
+                .all(|f| f.present && f.verified && f.size == 9)
+        );
+        assert_eq!(
+            status.models_dir.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+        // One corrupted byte in the orientation model breaks verification only.
+        write_test_pack(&dir, &[(PPOCR_ORI_MODEL_FILE, b"ori-modeX")]);
+        let status = ppocr_pack_status_in(&dir, TEST_PACK_SHA256, TEST_PACK_SIZES);
+        assert!(status.installed && status.orientation_installed && !status.verified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_models_dir_paths_per_platform() {
+        // Built with joins so the assertion holds on any test host OS.
+        assert_eq!(
+            user_models_dir_for("windows", Some(PathBuf::from("LocalAppData")), None, None),
+            Some(
+                PathBuf::from("LocalAppData")
+                    .join("Paperbat")
+                    .join("ocr-models")
+            )
+        );
+        assert_eq!(user_models_dir_for("windows", None, None, None), None);
+        assert_eq!(
+            user_models_dir_for("macos", None, Some(PathBuf::from("/Users/a")), None),
+            Some(
+                PathBuf::from("/Users/a")
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Paperbat")
+                    .join("ocr-models")
+            )
+        );
+        assert_eq!(
+            user_models_dir_for(
+                "linux",
+                None,
+                Some(PathBuf::from("/home/a")),
+                Some(PathBuf::from("/data"))
+            ),
+            Some(PathBuf::from("/data").join("paperbat").join("ocr-models"))
+        );
+        // Relative XDG_DATA_HOME is ignored per the XDG spec.
+        assert_eq!(
+            user_models_dir_for(
+                "linux",
+                None,
+                Some(PathBuf::from("/home/a")),
+                Some(PathBuf::from("relative"))
+            ),
+            Some(
+                PathBuf::from("/home/a")
+                    .join(".local")
+                    .join("share")
+                    .join("paperbat")
+                    .join("ocr-models")
+            )
+        );
+        assert_eq!(user_models_dir_for("linux", None, None, None), None);
     }
 }

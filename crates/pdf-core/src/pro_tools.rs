@@ -1194,8 +1194,47 @@ pub fn summarize_pdf(path: &Path, max_points: usize) -> Result<PdfSummary> {
     })
 }
 
+/// Horizontal anchor for a deferred Unicode template text run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemplateTextAlign {
+    Left,
+    Right,
+    Center,
+}
+
+/// One Unicode (e.g. Arabic-script) template text run, deferred until the
+/// document exists so an installed OS font can be embedded for it.
+struct TemplateUnicodeRun {
+    bold: bool,
+    size: f32,
+    anchor_x: f32,
+    y: f32,
+    color: (f32, f32, f32),
+    align: TemplateTextAlign,
+    text: String,
+}
+
+/// Left edge of a Unicode run for its anchor and measured width.
+fn unicode_anchor_x(align: TemplateTextAlign, anchor_x: f32, width: f32) -> f32 {
+    match align {
+        TemplateTextAlign::Left => anchor_x,
+        TemplateTextAlign::Right => anchor_x - width,
+        TemplateTextAlign::Center => anchor_x - width * 0.5,
+    }
+}
+
 struct TemplateCanvas {
     ops: Vec<Operation>,
+    unicode_runs: Vec<TemplateUnicodeRun>,
+    /// True for a translated template (ar/fa/ckb/kmr): runs that WinAnsi
+    /// cannot represent go through the embedded-OS-font Unicode path.
+    localized: bool,
+    /// True for a right-to-left template (ar/fa/ckb; Kurmanji is written
+    /// in Latin script and stays LTR, matching the UI manifest): every
+    /// primitive mirrors horizontally around the page width, so the whole
+    /// page reads right-to-left, not only its text (Stage 3 of #56).
+    rtl: bool,
+    page_w: f32,
 }
 
 const FONT_HEL: &str = "F1";
@@ -1206,10 +1245,28 @@ const FONT_TIM_B: &str = "F5";
 const FONT_TIM_I: &str = "F6";
 const FONT_COU: &str = "F7";
 const FONT_COU_B: &str = "F8";
+const FONT_UNI: &str = "F9";
+const FONT_UNI_B: &str = "F10";
 
 impl TemplateCanvas {
     fn new() -> Self {
-        Self { ops: Vec::new() }
+        Self {
+            ops: Vec::new(),
+            unicode_runs: Vec::new(),
+            localized: false,
+            rtl: false,
+            page_w: 595.28,
+        }
+    }
+
+    /// Mirror a point x around the page centre in RTL templates.
+    fn mx(&self, x: f32) -> f32 {
+        if self.rtl { self.page_w - x } else { x }
+    }
+
+    /// Mirror a rectangle's left edge (width unchanged) in RTL templates.
+    fn mrx(&self, x: f32, w: f32) -> f32 {
+        if self.rtl { self.page_w - x - w } else { x }
     }
 
     fn font_family_of(key: &str) -> (&'static str, bool) {
@@ -1226,8 +1283,30 @@ impl TemplateCanvas {
     }
 
     fn measure(&self, font: &str, size: f32, text: &str) -> f32 {
+        if text.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c)) {
+            // Arabic-script estimate for wrapping localized templates:
+            // joining letters are narrower than the Latin fallback width.
+            let em: f32 = text
+                .chars()
+                .map(|c| match c {
+                    ' ' => 260.0,
+                    '0'..='9' => 556.0,
+                    '\u{064b}'..='\u{0652}' | '\u{200c}' => 0.0,
+                    _ => 500.0,
+                })
+                .sum();
+            return em / 1000.0 * size;
+        }
         let (fam, bold) = Self::font_family_of(font);
         crate::edit_in_place::estimate_text_width(text, size, fam, bold)
+    }
+
+    /// True when this run must use the embedded-OS-font Unicode path:
+    /// a localized template and text WinAnsi cannot represent (Arabic
+    /// script, Kurmanji ş/ğ, ...). Pure Latin runs keep the Type1 fonts.
+    fn needs_unicode(&self, text: &str) -> bool {
+        self.localized
+            && crate::edit_in_place::encode_winansi_lines_strict(text).is_none()
     }
 
     fn set_fill(&mut self, c: (f32, f32, f32)) {
@@ -1245,6 +1324,7 @@ impl TemplateCanvas {
     }
 
     fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: (f32, f32, f32)) {
+        let x = self.mrx(x, w);
         self.ops.push(Operation::new("q", vec![]));
         self.set_fill(c);
         self.ops.push(Operation::new(
@@ -1256,6 +1336,7 @@ impl TemplateCanvas {
     }
 
     fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, lw: f32, c: (f32, f32, f32)) {
+        let x = self.mrx(x, w);
         self.ops.push(Operation::new("q", vec![]));
         self.set_stroke(c);
         self.ops.push(Operation::new("w", vec![lw.into()]));
@@ -1278,6 +1359,7 @@ impl TemplateCanvas {
         fill: Option<(f32, f32, f32)>,
         stroke: Option<((f32, f32, f32), f32)>,
     ) {
+        let x = self.mrx(x, w);
         let rr = r.min(w * 0.45).min(h * 0.45).max(0.5);
         let k = rr * 0.552_284_7;
         let (x0, y0, x1, y1) = (x, y, x + w, y + h);
@@ -1357,6 +1439,13 @@ impl TemplateCanvas {
         if pts.len() < 3 {
             return;
         }
+        let mirrored: Vec<(f32, f32)>;
+        let pts: &[(f32, f32)] = if self.rtl {
+            mirrored = pts.iter().map(|&(px, py)| (self.page_w - px, py)).collect();
+            &mirrored
+        } else {
+            pts
+        };
         self.ops.push(Operation::new("q", vec![]));
         self.set_fill(fill);
         self.ops
@@ -1371,6 +1460,7 @@ impl TemplateCanvas {
     }
 
     fn hline(&mut self, x0: f32, x1: f32, y: f32, lw: f32, c: (f32, f32, f32)) {
+        let (x0, x1) = (self.mx(x0), self.mx(x1));
         self.ops.push(Operation::new("q", vec![]));
         self.set_stroke(c);
         self.ops.push(Operation::new("w", vec![lw.into()]));
@@ -1383,6 +1473,7 @@ impl TemplateCanvas {
     }
 
     fn vline(&mut self, x: f32, y0: f32, y1: f32, lw: f32, c: (f32, f32, f32)) {
+        let x = self.mx(x);
         self.ops.push(Operation::new("q", vec![]));
         self.set_stroke(c);
         self.ops.push(Operation::new("w", vec![lw.into()]));
@@ -1402,6 +1493,7 @@ impl TemplateCanvas {
         fill: Option<(f32, f32, f32)>,
         stroke: Option<((f32, f32, f32), f32)>,
     ) {
+        let cx = self.mx(cx);
         let k = r * 0.552_284_7;
         self.ops.push(Operation::new("q", vec![]));
         if let Some(fc) = fill {
@@ -1486,6 +1578,10 @@ impl TemplateCanvas {
     }
 
     fn checkbox(&mut self, x: f32, y: f32, size: f32, checked: bool, accent: (f32, f32, f32)) {
+        // Mirror the box position; the tick keeps its normal shape.
+        let x = self.mrx(x, size);
+        let rtl = self.rtl;
+        self.rtl = false;
         if checked {
             self.rounded_rect(x, y, size, size, 1.8, Some(accent), None);
             self.ops.push(Operation::new("q", vec![]));
@@ -1518,6 +1614,7 @@ impl TemplateCanvas {
                 Some(((0.62, 0.67, 0.74), 0.8)),
             );
         }
+        self.rtl = rtl;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1552,6 +1649,23 @@ impl TemplateCanvas {
     }
 
     fn text_left(&mut self, font: &str, size: f32, x: f32, y: f32, c: (f32, f32, f32), text: &str) {
+        if self.rtl {
+            // Mirrored: the start edge becomes the right edge.
+            let x = self.mx(x);
+            if self.needs_unicode(text) {
+                let bold = Self::font_family_of(font).1;
+                self.text_unicode_right(bold, size, x, y, c, text);
+                return;
+            }
+            let w = self.measure(font, size, text);
+            self.text_raw(font, size, x - w, y, c, text, 0.0);
+            return;
+        }
+        if self.needs_unicode(text) {
+            let bold = Self::font_family_of(font).1;
+            self.text_unicode_left(bold, size, x, y, c, text);
+            return;
+        }
         self.text_raw(font, size, x, y, c, text, 0.0);
     }
 
@@ -1564,6 +1678,21 @@ impl TemplateCanvas {
         c: (f32, f32, f32),
         text: &str,
     ) {
+        if self.rtl {
+            let x = self.mx(x_right);
+            if self.needs_unicode(text) {
+                let bold = Self::font_family_of(font).1;
+                self.text_unicode_left(bold, size, x, y, c, text);
+                return;
+            }
+            self.text_raw(font, size, x, y, c, text, 0.0);
+            return;
+        }
+        if self.needs_unicode(text) {
+            let bold = Self::font_family_of(font).1;
+            self.text_unicode_right(bold, size, x_right, y, c, text);
+            return;
+        }
         let w = self.measure(font, size, text);
         self.text_raw(font, size, x_right - w, y, c, text, 0.0);
     }
@@ -1577,6 +1706,12 @@ impl TemplateCanvas {
         c: (f32, f32, f32),
         text: &str,
     ) {
+        let cx = self.mx(cx);
+        if self.needs_unicode(text) {
+            let bold = Self::font_family_of(font).1;
+            self.text_unicode_center(bold, size, cx, y, c, text);
+            return;
+        }
         let w = self.measure(font, size, text);
         self.text_raw(font, size, cx - w * 0.5, y, c, text, 0.0);
     }
@@ -1592,6 +1727,13 @@ impl TemplateCanvas {
         text: &str,
         tc: f32,
     ) {
+        let cx = self.mx(cx);
+        if self.needs_unicode(text) {
+            // Letter-tracking would break Arabic joining; centre plainly.
+            let bold = Self::font_family_of(font).1;
+            self.text_unicode_center(bold, size, cx, y, c, text);
+            return;
+        }
         let extra = if text.chars().count() > 1 {
             tc * (text.chars().count() - 1) as f32
         } else {
@@ -1602,7 +1744,160 @@ impl TemplateCanvas {
     }
 
     fn eyebrow(&mut self, font: &str, size: f32, x: f32, y: f32, c: (f32, f32, f32), text: &str) {
+        if self.rtl {
+            let x = self.mx(x);
+            if self.needs_unicode(text) {
+                let bold = Self::font_family_of(font).1;
+                self.text_unicode_right(bold, size, x, y, c, text);
+                return;
+            }
+            let w = self.measure(font, size, text);
+            self.text_raw(font, size, x - w, y, c, text, 0.0);
+            return;
+        }
+        if self.needs_unicode(text) {
+            let bold = Self::font_family_of(font).1;
+            self.text_unicode_left(bold, size, x, y, c, text);
+            return;
+        }
         self.text_raw(font, size, x, y, c, text, 1.15);
+    }
+
+    /// Record a Unicode text run anchored at its left edge (drawn later,
+    /// once an installed OS font is embedded; see `finalize_unicode`).
+    #[allow(clippy::too_many_arguments)]
+    fn text_unicode_left(
+        &mut self,
+        bold: bool,
+        size: f32,
+        x: f32,
+        y: f32,
+        c: (f32, f32, f32),
+        text: &str,
+    ) {
+        self.unicode_runs.push(TemplateUnicodeRun {
+            bold,
+            size,
+            anchor_x: x,
+            y,
+            color: c,
+            align: TemplateTextAlign::Left,
+            text: text.to_string(),
+        });
+    }
+
+    /// Record a Unicode text run anchored at its right edge, the natural
+    /// anchor for right-to-left template text.
+    #[allow(clippy::too_many_arguments)]
+    fn text_unicode_right(
+        &mut self,
+        bold: bool,
+        size: f32,
+        x_right: f32,
+        y: f32,
+        c: (f32, f32, f32),
+        text: &str,
+    ) {
+        self.unicode_runs.push(TemplateUnicodeRun {
+            bold,
+            size,
+            anchor_x: x_right,
+            y,
+            color: c,
+            align: TemplateTextAlign::Right,
+            text: text.to_string(),
+        });
+    }
+
+    /// Record a Unicode text run centred on `cx`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_unicode_center(
+        &mut self,
+        bold: bool,
+        size: f32,
+        cx: f32,
+        y: f32,
+        c: (f32, f32, f32),
+        text: &str,
+    ) {
+        self.unicode_runs.push(TemplateUnicodeRun {
+            bold,
+            size,
+            anchor_x: cx,
+            y,
+            color: c,
+            align: TemplateTextAlign::Center,
+            text: text.to_string(),
+        });
+    }
+
+    /// Embed an installed OS TrueType font (Type0 Identity-H, subsetted,
+    /// via `fonts.rs`) for every recorded Unicode run and append its glyph
+    /// operations, returning the `(resource key, font object)` pairs to add
+    /// to the page resources. No font is bundled with Paperbat: when no
+    /// installed embeddable font covers the text this returns a clear error
+    /// and nothing is written. With no Unicode runs it is a no-op, so the
+    /// existing English/LTR templates stay byte-identical.
+    fn finalize_unicode(&mut self, doc: &mut Document) -> Result<Vec<(&'static str, ObjectId)>> {
+        if self.unicode_runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs = std::mem::take(&mut self.unicode_runs);
+        let mut fonts = Vec::new();
+        for bold in [false, true] {
+            let group: Vec<&TemplateUnicodeRun> =
+                runs.iter().filter(|r| r.bold == bold).collect();
+            if group.is_empty() {
+                continue;
+            }
+            let key = if bold { FONT_UNI_B } else { FONT_UNI };
+            let lines: Vec<&str> = group.iter().map(|r| r.text.as_str()).collect();
+            let (type0_id, fb) = crate::fonts::build_unicode_fallback_font_obj(
+                doc,
+                &lines,
+                None,
+                bold,
+                false,
+                key.to_string(),
+            )?;
+            for (run, (glyphs, width_1000)) in group
+                .iter()
+                .zip(fb.lines.iter().zip(fb.line_widths_1000.iter()))
+            {
+                let width = width_1000 / 1000.0 * run.size;
+                let start_x = unicode_anchor_x(run.align, run.anchor_x, width);
+                self.ops.push(Operation::new("BT", vec![]));
+                self.set_fill(run.color);
+                self.ops.push(Operation::new(
+                    "Tf",
+                    vec![Object::Name(key.as_bytes().to_vec()), run.size.into()],
+                ));
+                for sg in glyphs {
+                    let gx = start_x + sg.x_offset_1000 / 1000.0 * run.size;
+                    self.ops.push(Operation::new(
+                        "Tm",
+                        vec![
+                            1.0.into(),
+                            0.0.into(),
+                            0.0.into(),
+                            1.0.into(),
+                            gx.into(),
+                            run.y.into(),
+                        ],
+                    ));
+                    self.ops.push(Operation::new(
+                        "Tj",
+                        vec![Object::String(
+                            sg.cid.to_be_bytes().to_vec(),
+                            lopdf::StringFormat::Hexadecimal,
+                        )],
+                    ));
+                }
+                self.ops.push(Operation::new("ET", vec![]));
+            }
+            fonts.push((key, type0_id));
+        }
+        Ok(fonts)
     }
 
     fn wrap_text(&self, font: &str, size: f32, text: &str, max_w: f32) -> Vec<String> {
@@ -1630,6 +1925,27 @@ impl TemplateCanvas {
 
 /// Generate clean, print-grade pure-Rust PDF templates across 8 business, career, legal & event layouts.
 pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
+    create_template_pdf_localized(kind, output, "en")
+}
+
+/// Generate a built-in template in the UI language (Stage 2 of #56).
+/// Arabic, Persian, Sorani and Kurmanji are fully translated and drawn
+/// through the embedded-OS-font Unicode path from Stage 1; every other
+/// locale falls back to the complete English template, byte-identical to
+/// [`create_template_pdf`], never a half-translated mix. Right-to-left
+/// locales (ar/fa/ckb) also mirror the whole page layout (Stage 3 of
+/// #56): sidebar, columns, tables and anchors read right-to-left.
+/// Kurmanji is Latin-script and keeps the LTR layout, as in the UI.
+pub fn create_template_pdf_localized(
+    kind: TemplateKind,
+    output: &Path,
+    locale: &str,
+) -> Result<()> {
+    create_template_pdf_inner(kind, output, locale)
+}
+
+fn create_template_pdf_inner(kind: TemplateKind, output: &Path, locale: &str) -> Result<()> {
+    let s = crate::template_strings::TemplateStrings::for_locale(locale);
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
 
@@ -1669,11 +1985,14 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
     };
 
     let mut cv = TemplateCanvas::new();
+    cv.localized = s.is_localized();
+    cv.rtl = s.is_rtl();
+    cv.page_w = page_w;
     let title: &'static str;
 
     match kind {
         TemplateKind::Invoice => {
-            title = "Invoice INV-2026-001";
+            title = s.t("Invoice INV-2026-001");
             let accent = (0.745, 0.071, 0.235);
             let accent_tint = (0.996, 0.949, 0.957);
             let mx = 48.0_f32;
@@ -1696,7 +2015,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 44.0,
                 747.0,
                 muted,
-                "Design & Software Engineering",
+                s.t("Design & Software Engineering"),
             );
 
             cv.text_right(
@@ -1705,7 +2024,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx,
                 754.0,
                 (0.06, 0.09, 0.16),
-                "INVOICE",
+                s.t("INVOICE"),
             );
             cv.rounded_rect(
                 page_w - mx - 76.0,
@@ -1722,20 +2041,20 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx - 38.0,
                 731.0,
                 accent,
-                "DUE IN 30 DAYS",
+                s.t("DUE IN 30 DAYS"),
             );
 
             cv.text_right(FONT_COU_B, 9.0, page_w - mx, 704.0, ink, "INV-2026-001");
-            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 704.0, muted, "Invoice #");
-            cv.text_right(FONT_HEL, 8.8, page_w - mx, 690.0, ink, "December 24, 2026");
-            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 690.0, muted, "Issued");
-            cv.text_right(FONT_HEL_B, 8.8, page_w - mx, 676.0, ink, "January 23, 2027");
-            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 676.0, muted, "Due Date");
+            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 704.0, muted, s.t("Invoice #"));
+            cv.text_right(FONT_HEL, 8.8, page_w - mx, 690.0, ink, s.t("December 24, 2026"));
+            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 690.0, muted, s.t("Issued"));
+            cv.text_right(FONT_HEL_B, 8.8, page_w - mx, 676.0, ink, s.t("January 23, 2027"));
+            cv.text_right(FONT_HEL, 8.5, page_w - mx - 88.0, 676.0, muted, s.t("Due Date"));
 
             // Bill From / Bill To card
             cv.rounded_rect(mx, 586.0, cw, 74.0, 6.0, Some(surface), Some((rule, 0.6)));
             cv.vline(mx + cw * 0.5, 598.0, 648.0, 0.6, rule);
-            cv.eyebrow(FONT_HEL_B, 7.2, mx + 16.0, 642.0, accent, "BILL FROM");
+            cv.eyebrow(FONT_HEL_B, 7.2, mx + 16.0, 642.0, accent, s.t("BILL FROM"));
             cv.text_left(
                 FONT_HEL_B,
                 10.0,
@@ -1758,20 +2077,20 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 16.0,
                 600.0,
                 slate,
-                "billing@northstar.studio  •  Tax ID 45-910283",
+                s.t("billing@northstar.studio  •  Tax ID 45-910283"),
             );
 
             let rx = mx + cw * 0.5 + 16.0;
-            cv.eyebrow(FONT_HEL_B, 7.2, rx, 642.0, accent, "BILL TO");
+            cv.eyebrow(FONT_HEL_B, 7.2, rx, 642.0, accent, s.t("BILL TO"));
             cv.text_left(FONT_HEL_B, 10.0, rx, 626.0, ink, "Meridian Product Group");
-            cv.text_left(FONT_HEL, 8.8, rx, 613.0, slate, "Attn: Accounts Payable");
+            cv.text_left(FONT_HEL, 8.8, rx, 613.0, slate, s.t("Attn: Accounts Payable"));
             cv.text_left(
                 FONT_HEL,
                 8.8,
                 rx,
                 600.0,
                 slate,
-                "ap@meridian.example  •  PO-8841",
+                s.t("ap@meridian.example  •  PO-8841"),
             );
 
             // Line items table
@@ -1786,16 +2105,16 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 12.0,
                 ty - 13.0,
                 (1.0, 1.0, 1.0),
-                "DESCRIPTION",
+                s.t("DESCRIPTION"),
             );
-            cv.text_right(FONT_HEL_B, 7.3, col_qty, ty - 13.0, (1.0, 1.0, 1.0), "QTY");
+            cv.text_right(FONT_HEL_B, 7.3, col_qty, ty - 13.0, (1.0, 1.0, 1.0), s.t("QTY"));
             cv.text_right(
                 FONT_HEL_B,
                 7.3,
                 col_rate,
                 ty - 13.0,
                 (1.0, 1.0, 1.0),
-                "RATE",
+                s.t("RATE"),
             );
             cv.text_right(
                 FONT_HEL_B,
@@ -1803,34 +2122,34 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 col_amt,
                 ty - 13.0,
                 (1.0, 1.0, 1.0),
-                "AMOUNT",
+                s.t("AMOUNT"),
             );
 
             let rows = [
                 (
-                    "Core Architecture & Systems Audit",
-                    "Review, profiling, and roadmap deliverable",
+                    s.t("Core Architecture & Systems Audit"),
+                    s.t("Review, profiling, and roadmap deliverable"),
                     "1",
                     "$1,800.00",
                     "$1,800.00",
                 ),
                 (
-                    "Desktop UI Redesign & Component Kit",
-                    "Responsive dark/light layouts and icons",
+                    s.t("Desktop UI Redesign & Component Kit"),
+                    s.t("Responsive dark/light layouts and icons"),
                     "1",
                     "$1,250.00",
                     "$1,250.00",
                 ),
                 (
-                    "Performance Tuning & QA Sprint",
-                    "Automated test coverage and release checks",
-                    "8 hrs",
+                    s.t("Performance Tuning & QA Sprint"),
+                    s.t("Automated test coverage and release checks"),
+                    s.t("8 hrs"),
                     "$120.00",
                     "$960.00",
                 ),
                 (
-                    "Documentation & Team Handoff",
-                    "Runbooks, build guide, and Q&A session",
+                    s.t("Documentation & Team Handoff"),
+                    s.t("Runbooks, build guide, and Q&A session"),
                     "1",
                     "$400.00",
                     "$400.00",
@@ -1854,13 +2173,13 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             // Totals summary
             let sum_x = page_w - mx - 210.0;
             let mut sy = ry - 26.0;
-            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, "Subtotal");
+            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, s.t("Subtotal"));
             cv.text_right(FONT_HEL, 9.4, col_amt, sy, ink, "$4,410.00");
             sy -= 18.0;
-            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, "Tax (10%)");
+            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, s.t("Tax (10%)"));
             cv.text_right(FONT_HEL, 9.4, col_amt, sy, ink, "$441.00");
             sy -= 18.0;
-            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, "Credits / Discount");
+            cv.text_left(FONT_HEL, 9.2, sum_x, sy, muted, s.t("Credits / Discount"));
             cv.text_right(FONT_HEL, 9.4, col_amt, sy, (0.05, 0.58, 0.42), "-$151.00");
             sy -= 34.0;
             cv.rounded_rect(
@@ -1872,7 +2191,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 Some(accent_tint),
                 Some((accent, 0.8)),
             );
-            cv.text_left(FONT_HEL_B, 10.0, sum_x, sy + 10.0, accent, "TOTAL DUE");
+            cv.text_left(FONT_HEL_B, 10.0, sum_x, sy + 10.0, accent, s.t("TOTAL DUE"));
             cv.text_right(
                 FONT_HEL_B,
                 12.5,
@@ -1889,7 +2208,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 ry - 24.0,
                 muted,
-                "PAYMENT INSTRUCTIONS",
+                s.t("PAYMENT INSTRUCTIONS"),
             );
             cv.text_left(
                 FONT_HEL,
@@ -1897,7 +2216,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 ry - 39.0,
                 slate,
-                "Bank Transfer: Meridian National Bank",
+                s.t("Bank Transfer: Meridian National Bank"),
             );
             cv.text_left(
                 FONT_COU,
@@ -1913,7 +2232,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 ry - 66.0,
                 muted,
-                "Reference INV-2026-001 on your payment.",
+                s.t("Reference INV-2026-001 on your payment."),
             );
 
             cv.hline(mx, page_w - mx, 66.0, 0.6, rule);
@@ -1923,13 +2242,13 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 50.0,
                 muted,
-                "Thank you for your business. Questions? Reply to billing@northstar.studio.",
+                s.t("Thank you for your business. Questions? Reply to billing@northstar.studio."),
             );
-            cv.text_right(FONT_HEL, 8.0, page_w - mx, 50.0, muted, "Page 1 of 1");
+            cv.text_right(FONT_HEL, 8.0, page_w - mx, 50.0, muted, s.t("Page 1 of 1"));
         }
 
         TemplateKind::Resume => {
-            title = "Resume - Alex Rivera";
+            title = s.t("Resume - Alex Rivera");
             let navy = (0.118, 0.227, 0.541);
             let tint = (0.937, 0.965, 1.0);
             let side_w = 192.0_f32;
@@ -1946,33 +2265,33 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             cv.circle(46.0, 774.0, 22.0, Some(navy), None);
             cv.text_center(FONT_HEL_B, 14.0, 46.0, 769.0, (1.0, 1.0, 1.0), "AR");
             cv.text_left(FONT_HEL_B, 11.5, 76.0, 778.0, ink, "Alex Rivera");
-            cv.text_left(FONT_HEL, 8.2, 76.0, 764.0, navy, "Staff Engineer");
+            cv.text_left(FONT_HEL, 8.2, 76.0, 764.0, navy, s.t("Staff Engineer"));
 
             // Sidebar sections
             let sx = 24.0;
             let sw = side_w - 48.0;
             let mut sy = 716.0;
-            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, "CONTACT");
+            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, s.t("CONTACT"));
             cv.hline(sx, sx + sw, sy - 6.0, 0.9, navy);
             for line in [
                 "alex.rivera@example.com",
                 "+1 (415) 555-0194",
                 "github.com/alexrivera",
-                "San Francisco, CA",
+                s.t("San Francisco, CA"),
             ] {
                 sy -= 16.0;
                 cv.text_left(FONT_HEL, 8.3, sx, sy, slate, line);
             }
 
             sy -= 30.0;
-            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, "CORE SKILLS");
+            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, s.t("CORE SKILLS"));
             cv.hline(sx, sx + sw, sy - 6.0, 0.9, navy);
             let skills = [
-                ("Rust & Systems", 0.95_f32),
-                ("Distributed APIs", 0.90),
-                ("TypeScript / Web", 0.82),
-                ("SQL & Storage", 0.85),
-                ("CI/CD & Linux", 0.88),
+                (s.t("Rust & Systems"), 0.95_f32),
+                (s.t("Distributed APIs"), 0.90),
+                (s.t("TypeScript / Web"), 0.82),
+                (s.t("SQL & Storage"), 0.85),
+                (s.t("CI/CD & Linux"), 0.88),
             ];
             for (name, pct) in skills {
                 sy -= 20.0;
@@ -1983,7 +2302,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             sy -= 30.0;
-            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, "TOOLKIT");
+            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, s.t("TOOLKIT"));
             cv.hline(sx, sx + sw, sy - 6.0, 0.9, navy);
             let pills = [
                 "Tokio",
@@ -2017,30 +2336,30 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             sy = py - 28.0;
-            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, "EDUCATION");
+            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, s.t("EDUCATION"));
             cv.hline(sx, sx + sw, sy - 6.0, 0.9, navy);
-            cv.text_left(FONT_HEL_B, 8.8, sx, sy - 22.0, ink, "B.S. Computer Science");
+            cv.text_left(FONT_HEL_B, 8.8, sx, sy - 22.0, ink, s.t("B.S. Computer Science"));
             cv.text_left(
                 FONT_HEL,
                 8.0,
                 sx,
                 sy - 35.0,
                 slate,
-                "University of California",
+                s.t("University of California"),
             );
             cv.text_left(FONT_HEL_I, 7.8, sx, sy - 47.0, muted, "2016 - 2020");
 
             sy -= 78.0;
-            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, "LANGUAGES");
+            cv.eyebrow(FONT_HEL_B, 7.3, sx, sy, navy, s.t("LANGUAGES"));
             cv.hline(sx, sx + sw, sy - 6.0, 0.9, navy);
-            cv.text_left(FONT_HEL, 8.2, sx, sy - 21.0, slate, "English  •  Native");
+            cv.text_left(FONT_HEL, 8.2, sx, sy - 21.0, slate, s.t("English  •  Native"));
             cv.text_left(
                 FONT_HEL,
                 8.2,
                 sx,
                 sy - 35.0,
                 slate,
-                "Spanish  •  Professional",
+                s.t("Spanish  •  Professional"),
             );
 
             // Main right column
@@ -2051,17 +2370,17 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 main_x,
                 756.0,
                 navy,
-                "Senior Systems & Full-Stack Software Engineer",
+                s.t("Senior Systems & Full-Stack Software Engineer"),
             );
             cv.hline(main_x, main_r, 742.0, 1.0, rule);
 
             let mut my = 716.0;
-            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, "PROFILE");
+            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, s.t("PROFILE"));
             my -= 16.0;
             for line in cv.wrap_text(
                 FONT_HEL,
                 9.2,
-                "Pragmatic engineer focused on fast, reliable, offline-capable software. Experienced leading small product teams from architecture through shipping cross-platform desktop and backend services.",
+                s.t("Pragmatic engineer focused on fast, reliable, offline-capable software. Experienced leading small product teams from architecture through shipping cross-platform desktop and backend services."),
                 main_w,
             ) {
                 cv.text_left(FONT_HEL, 9.2, main_x, my, slate, &line);
@@ -2069,29 +2388,29 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             my -= 18.0;
-            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, "EXPERIENCE");
+            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, s.t("EXPERIENCE"));
             cv.hline(main_x, main_r, my - 6.0, 0.9, navy);
             my -= 24.0;
 
             let roles: &[(&str, &str, &str, &[&str])] = &[
                 (
-                    "Senior Systems Engineer",
-                    "Acme Cloud Systems  •  San Francisco",
-                    "2023 - Present",
+                    s.t("Senior Systems Engineer"),
+                    s.t("Acme Cloud Systems  •  San Francisco"),
+                    s.t("2023 - Present"),
                     &[
-                        "Architected low-latency Rust ingestion pipelines processing 55k requests/sec with zero downtime migrations.",
-                        "Cut median service memory usage by 64% and reduced CI release cycle times from 28 to 6 minutes.",
-                        "Mentored 5 engineers across backend API design, profiling, and security hardening reviews.",
+                        s.t("Architected low-latency Rust ingestion pipelines processing 55k requests/sec with zero downtime migrations."),
+                        s.t("Cut median service memory usage by 64% and reduced CI release cycle times from 28 to 6 minutes."),
+                        s.t("Mentored 5 engineers across backend API design, profiling, and security hardening reviews."),
                     ],
                 ),
                 (
-                    "Software Engineer II",
-                    "Harbor Digital Tools  •  Remote",
+                    s.t("Software Engineer II"),
+                    s.t("Harbor Digital Tools  •  Remote"),
                     "2020 - 2023",
                     &[
-                        "Built a local-first document workspace adopted by 40k+ monthly active desktop users.",
-                        "Designed SQLite sync and conflict-resolution logic with full automated regression coverage.",
-                        "Partnered with design to ship accessible keyboard-first workflows and dark mode support.",
+                        s.t("Built a local-first document workspace adopted by 40k+ monthly active desktop users."),
+                        s.t("Designed SQLite sync and conflict-resolution logic with full automated regression coverage."),
+                        s.t("Partnered with design to ship accessible keyboard-first workflows and dark mode support."),
                     ],
                 ),
             ];
@@ -2116,7 +2435,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             my -= 4.0;
-            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, "SELECTED PROJECTS");
+            cv.eyebrow(FONT_HEL_B, 7.5, main_x, my, navy, s.t("SELECTED PROJECTS"));
             cv.hline(main_x, main_r, my - 6.0, 0.9, navy);
             my -= 22.0;
             cv.text_left(FONT_HEL_B, 9.6, main_x, my, ink, "OpenMetrics CLI");
@@ -2129,25 +2448,25 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 "github.com/alexrivera/openmetrics",
             );
             my -= 13.0;
-            cv.text_left(FONT_HEL, 8.8, main_x, my, slate, "Single-binary telemetry inspector in Rust with zero external runtime dependencies.");
+            cv.text_left(FONT_HEL, 8.8, main_x, my, slate, s.t("Single-binary telemetry inspector in Rust with zero external runtime dependencies."));
         }
 
         TemplateKind::MeetingNotes => {
-            title = "Meeting Notes";
+            title = s.t("Meeting Notes");
             let teal = (0.059, 0.463, 0.431);
             let teal_tint = (0.941, 0.992, 0.980);
             let mx = 48.0_f32;
             let cw = page_w - mx * 2.0;
 
             cv.fill_rect(0.0, page_h - 4.0, page_w, 4.0, teal);
-            cv.eyebrow(FONT_HEL_B, 7.5, mx, 780.0, teal, "TEAM MEETING NOTES");
+            cv.eyebrow(FONT_HEL_B, 7.5, mx, 780.0, teal, s.t("TEAM MEETING NOTES"));
             cv.text_left(
                 FONT_HEL_B,
                 21.0,
                 mx,
                 754.0,
                 ink,
-                "Q1 Product & Release Sync",
+                s.t("Q1 Product & Release Sync"),
             );
             cv.rounded_rect(
                 page_w - mx - 118.0,
@@ -2164,16 +2483,16 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx - 59.0,
                 759.5,
                 teal,
-                "DEC 24, 2026  •  10:00",
+                s.t("DEC 24, 2026  •  10:00"),
             );
 
             // 4-cell metadata strip
             let cell_w = (cw - 18.0) / 4.0;
             let meta = [
-                ("FACILITATOR", "Maya Chen"),
-                ("ATTENDEES", "Product, Eng, Design"),
-                ("LOCATION", "Room 4B / Remote"),
-                ("PROJECT", "Paperbat v1.2"),
+                (s.t("FACILITATOR"), "Maya Chen"),
+                (s.t("ATTENDEES"), s.t("Product, Eng, Design")),
+                (s.t("LOCATION"), s.t("Room 4B / Remote")),
+                (s.t("PROJECT"), "Paperbat v1.2"),
             ];
             for (i, (lbl, val)) in meta.iter().enumerate() {
                 let cx = mx + (i as f32) * (cell_w + 6.0);
@@ -2201,37 +2520,37 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 Some(((0.76, 0.91, 0.89), 0.7)),
             );
             cv.fill_rect(mx, 588.0, 3.5, 82.0, teal);
-            cv.eyebrow(FONT_HEL_B, 7.3, mx + 16.0, 652.0, teal, "KEY DECISIONS");
+            cv.eyebrow(FONT_HEL_B, 7.3, mx + 16.0, 652.0, teal, s.t("KEY DECISIONS"));
             cv.text_left(
                 FONT_HEL,
                 9.2,
                 mx + 16.0,
                 634.0,
                 ink,
-                "•  Ship full offline Word-style text editing and system font embedding in v1.1.4.",
+                s.t("•  Ship full offline Word-style text editing and system font embedding in v1.1.4."),
             );
-            cv.text_left(FONT_HEL, 9.2, mx + 16.0, 617.0, ink, "•  Keep Windows installer footprint near 5 MB by using pure-Rust helpers and SVG art.");
-            cv.text_left(FONT_HEL, 9.2, mx + 16.0, 600.0, ink, "•  Build releases locally and verify checksums before publishing to GitHub Releases.");
+            cv.text_left(FONT_HEL, 9.2, mx + 16.0, 617.0, ink, s.t("•  Keep Windows installer footprint near 5 MB by using pure-Rust helpers and SVG art."));
+            cv.text_left(FONT_HEL, 9.2, mx + 16.0, 600.0, ink, s.t("•  Build releases locally and verify checksums before publishing to GitHub Releases."));
 
             // Agenda & Discussion
             let mut ay = 556.0;
-            cv.eyebrow(FONT_HEL_B, 7.5, mx, ay, muted, "AGENDA & DISCUSSION");
+            cv.eyebrow(FONT_HEL_B, 7.5, mx, ay, muted, s.t("AGENDA & DISCUSSION"));
             cv.hline(mx, page_w - mx, ay - 6.0, 0.8, rule);
             let topics = [
                 (
                     "01",
-                    "Editor Alignment & Font Preservation",
-                    "Reviewed centered thesis titles and confirmed alignment anchors should stay centered during in-place edits.",
+                    s.t("Editor Alignment & Font Preservation"),
+                    s.t("Reviewed centered thesis titles and confirmed alignment anchors should stay centered during in-place edits."),
                 ),
                 (
                     "02",
-                    "Continuous Multi-Page Scrolling",
-                    "Agreed to preload page dimensions upfront and render pages in background priority order for instant jumps.",
+                    s.t("Continuous Multi-Page Scrolling"),
+                    s.t("Agreed to preload page dimensions upfront and render pages in background priority order for instant jumps."),
                 ),
                 (
                     "03",
-                    "Default PDF App Integration",
-                    "Verified Windows Default Apps registration via per-user HKCU Capabilities and browser external-open guide.",
+                    s.t("Default PDF App Integration"),
+                    s.t("Verified Windows Default Apps registration via per-user HKCU Capabilities and browser external-open guide."),
                 ),
             ];
             for (num, heading, body) in topics {
@@ -2250,38 +2569,38 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
 
             // Action items table
             let mut ty = ay - 26.0;
-            cv.eyebrow(FONT_HEL_B, 7.5, mx, ty, muted, "ACTION ITEMS");
+            cv.eyebrow(FONT_HEL_B, 7.5, mx, ty, muted, s.t("ACTION ITEMS"));
             ty -= 22.0;
             cv.fill_rect(mx, ty, cw, 20.0, surface);
             cv.hline(mx, mx + cw, ty, 0.7, rule);
-            cv.eyebrow(FONT_HEL_B, 7.0, mx + 28.0, ty + 7.0, slate, "TASK");
-            cv.eyebrow(FONT_HEL_B, 7.0, mx + cw - 150.0, ty + 7.0, slate, "OWNER");
-            cv.text_right(FONT_HEL_B, 7.0, mx + cw - 10.0, ty + 7.0, slate, "DUE");
+            cv.eyebrow(FONT_HEL_B, 7.0, mx + 28.0, ty + 7.0, slate, s.t("TASK"));
+            cv.eyebrow(FONT_HEL_B, 7.0, mx + cw - 150.0, ty + 7.0, slate, s.t("OWNER"));
+            cv.text_right(FONT_HEL_B, 7.0, mx + cw - 10.0, ty + 7.0, slate, s.t("DUE"));
 
             let actions = [
                 (
                     true,
-                    "Update Windows installer hook for Default Apps",
-                    "Platform",
-                    "Dec 24",
+                    s.t("Update Windows installer hook for Default Apps"),
+                    s.t("Platform"),
+                    s.t("Dec 24"),
                 ),
                 (
                     false,
-                    "Verify 18-language translation coverage",
-                    "Localization",
-                    "Dec 26",
+                    s.t("Verify 18-language translation coverage"),
+                    s.t("Localization"),
+                    s.t("Dec 26"),
                 ),
                 (
                     false,
-                    "Run full smoke test across Windows & Linux builds",
-                    "QA Lead",
-                    "Dec 28",
+                    s.t("Run full smoke test across Windows & Linux builds"),
+                    s.t("QA Lead"),
+                    s.t("Dec 28"),
                 ),
                 (
                     false,
-                    "Draft concise release notes for GitHub v1.1.4",
-                    "Docs",
-                    "Dec 29",
+                    s.t("Draft concise release notes for GitHub v1.1.4"),
+                    s.t("Docs"),
+                    s.t("Dec 29"),
                 ),
             ];
             for (done, task, owner, due) in actions {
@@ -2311,19 +2630,19 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
 
             // Next meeting footer strip
             cv.rounded_rect(mx, 54.0, cw, 38.0, 5.0, Some(surface), Some((rule, 0.6)));
-            cv.text_left(FONT_HEL_B, 8.8, mx + 14.0, 69.0, teal, "NEXT MEETING:");
+            cv.text_left(FONT_HEL_B, 8.8, mx + 14.0, 69.0, teal, s.t("NEXT MEETING:"));
             cv.text_left(
                 FONT_HEL,
                 8.8,
                 mx + 92.0,
                 69.0,
                 ink,
-                "January 7, 2027 at 10:00 AM  •  v1.2 Kickoff & Feedback Review",
+                s.t("January 7, 2027 at 10:00 AM  •  v1.2 Kickoff & Feedback Review"),
             );
         }
 
         TemplateKind::Flyer => {
-            title = "Event Flyer - Tech Summit";
+            title = s.t("Event Flyer - Tech Summit");
             let violet = (0.298, 0.114, 0.584);
             let violet_light = (0.424, 0.157, 0.851);
             let amber = (0.961, 0.620, 0.043);
@@ -2352,11 +2671,11 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 74.0,
                 789.5,
                 (0.12, 0.08, 0.02),
-                "ANNUAL COMMUNITY EVENT",
+                s.t("ANNUAL COMMUNITY EVENT"),
             );
 
-            cv.text_left(FONT_HEL_B, 38.0, mx, 720.0, (1.0, 1.0, 1.0), "COMMUNITY");
-            cv.text_left(FONT_HEL_B, 38.0, mx, 678.0, (1.0, 1.0, 1.0), "TECH SUMMIT");
+            cv.text_left(FONT_HEL_B, 38.0, mx, 720.0, (1.0, 1.0, 1.0), s.t("COMMUNITY"));
+            cv.text_left(FONT_HEL_B, 38.0, mx, 678.0, (1.0, 1.0, 1.0), s.t("TECH SUMMIT"));
             cv.text_left(FONT_HEL_B, 38.0, mx + 294.0, 678.0, amber, "2026");
             cv.hline(mx, mx + 92.0, 658.0, 3.0, amber);
             cv.text_left(
@@ -2365,7 +2684,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 628.0,
                 (0.92, 0.89, 1.0),
-                "Open-Source Systems, Pure Rust & Local-First Software",
+                s.t("Open-Source Systems, Pure Rust & Local-First Software"),
             );
             cv.text_left(
                 FONT_HEL,
@@ -2373,15 +2692,15 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 608.0,
                 (0.82, 0.76, 0.96),
-                "Workshops, live demos, lightning talks, and community networking.",
+                s.t("Workshops, live demos, lightning talks, and community networking."),
             );
 
             // 3-column info cards
             let cw3 = (cw - 24.0) / 3.0;
             let info = [
-                ("DATE", "Saturday, Dec 26", "Doors open 9:30 AM"),
-                ("TIME", "10:00 AM - 5:00 PM", "Includes lunch break"),
-                ("VENUE", "Main Auditorium", "In-person & Livestream"),
+                (s.t("DATE"), s.t("Saturday, Dec 26"), s.t("Doors open 9:30 AM")),
+                (s.t("TIME"), "10:00 AM - 5:00 PM", s.t("Includes lunch break")),
+                (s.t("VENUE"), s.t("Main Auditorium"), s.t("In-person & Livestream")),
             ];
             for (i, (lbl, big, sub)) in info.iter().enumerate() {
                 let cx = mx + (i as f32) * (cw3 + 12.0);
@@ -2402,14 +2721,14 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             // 2-column schedule & highlights
             let col_w = (cw - 28.0) * 0.5;
             let right_x = mx + col_w + 28.0;
-            cv.eyebrow(FONT_HEL_B, 7.8, mx, 420.0, violet, "SCHEDULE");
+            cv.eyebrow(FONT_HEL_B, 7.8, mx, 420.0, violet, s.t("SCHEDULE"));
             cv.hline(mx, mx + col_w, 412.0, 1.0, violet);
             let sched = [
-                ("10:00", "Opening Keynote: Fast Local-First Apps"),
-                ("11:15", "Workshop: Pure-Rust PDFs & WebAssembly"),
-                ("13:00", "Lunch & Open-Source Maintainer Booths"),
-                ("14:30", "Panel: Shipping Tiny Cross-Platform Tools"),
-                ("16:00", "Community Lightning Talks & Closing"),
+                ("10:00", s.t("Opening Keynote: Fast Local-First Apps")),
+                ("11:15", s.t("Workshop: Pure-Rust PDFs & WebAssembly")),
+                ("13:00", s.t("Lunch & Open-Source Maintainer Booths")),
+                ("14:30", s.t("Panel: Shipping Tiny Cross-Platform Tools")),
+                ("16:00", s.t("Community Lightning Talks & Closing")),
             ];
             let mut sy = 388.0;
             for (tm, talk) in sched {
@@ -2425,20 +2744,20 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 cv.hline(mx, mx + col_w, sy + 14.0, 0.4, rule);
             }
 
-            cv.eyebrow(FONT_HEL_B, 7.8, right_x, 420.0, violet, "WHY ATTEND");
+            cv.eyebrow(FONT_HEL_B, 7.8, right_x, 420.0, violet, s.t("WHY ATTEND"));
             cv.hline(right_x, right_x + col_w, 412.0, 1.0, violet);
             let perks = [
                 (
-                    "Hands-On Labs",
-                    "Bring your laptop and build working desktop tools from scratch.",
+                    s.t("Hands-On Labs"),
+                    s.t("Bring your laptop and build working desktop tools from scratch."),
                 ),
                 (
-                    "Meet Maintainers",
-                    "Talk directly with authors of open-source Rust and web projects.",
+                    s.t("Meet Maintainers"),
+                    s.t("Talk directly with authors of open-source Rust and web projects."),
                 ),
                 (
-                    "Free Resources",
-                    "Get sample code, slide decks, and workshop templates to keep.",
+                    s.t("Free Resources"),
+                    s.t("Get sample code, slide decks, and workshop templates to keep."),
                 ),
             ];
             let mut py = 386.0;
@@ -2479,7 +2798,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 77.0,
                 115.0,
                 (0.12, 0.08, 0.02),
-                "FREE ADMISSION",
+                s.t("FREE ADMISSION"),
             );
             cv.text_left(
                 FONT_HEL_B,
@@ -2487,7 +2806,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 22.0,
                 82.0,
                 (1.0, 1.0, 1.0),
-                "Reserve your seat today",
+                s.t("Reserve your seat today"),
             );
             cv.text_right(
                 FONT_COU_B,
@@ -2503,12 +2822,12 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + cw - 22.0,
                 84.0,
                 (0.90, 0.86, 1.0),
-                "Edit every detail directly in Paperbat",
+                s.t("Edit every detail directly in Paperbat"),
             );
         }
 
         TemplateKind::CoverLetter => {
-            title = "Cover Letter";
+            title = s.t("Cover Letter");
             let accent = (0.145, 0.388, 0.922);
             let mx = 66.0_f32;
             let cw = page_w - mx * 2.0;
@@ -2520,7 +2839,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 750.0,
                 accent,
-                "Senior Systems & Software Engineer",
+                s.t("Senior Systems & Software Engineer"),
             );
             cv.text_right(
                 FONT_HEL,
@@ -2536,7 +2855,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx,
                 755.0,
                 slate,
-                "+1 (415) 555-0194  •  San Francisco, CA",
+                s.t("+1 (415) 555-0194  •  San Francisco, CA"),
             );
             cv.hline(mx, page_w - mx, 735.0, 1.8, accent);
             cv.hline(mx, page_w - mx, 731.0, 0.5, rule);
@@ -2547,17 +2866,17 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx,
                 696.0,
                 muted,
-                "December 24, 2026",
+                s.t("December 24, 2026"),
             );
 
-            cv.text_left(FONT_HEL_B, 10.0, mx, 668.0, ink, "Hiring Manager");
+            cv.text_left(FONT_HEL_B, 10.0, mx, 668.0, ink, s.t("Hiring Manager"));
             cv.text_left(
                 FONT_TIM,
                 10.2,
                 mx,
                 653.0,
                 slate,
-                "Core Platform Engineering",
+                s.t("Core Platform Engineering"),
             );
             cv.text_left(FONT_TIM, 10.2, mx, 639.0, slate, "Meridian Software Inc.");
             cv.text_left(
@@ -2577,16 +2896,16 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 12.0,
                 593.0,
                 ink,
-                "RE: Application for Senior Rust Engineer",
+                s.t("RE: Application for Senior Rust Engineer"),
             );
 
             let mut cy = 548.0;
-            cv.text_left(FONT_TIM_B, 10.8, mx, cy, ink, "Dear Hiring Manager,");
+            cv.text_left(FONT_TIM_B, 10.8, mx, cy, ink, s.t("Dear Hiring Manager,"));
             cy -= 24.0;
 
             let paras = [
-                "I am writing to express my strong interest in the Senior Rust Engineer position at Meridian Software. Over the past six years, I have designed fast, resilient systems and desktop tools with an emphasis on small binary footprints, predictable performance, and thoughtful user experience.",
-                "At Acme Cloud Systems, I led the migration of our core ingestion service to Rust, improving reliability while substantially lowering infrastructure cost. Beyond backend systems, I maintain local-first desktop software built in pure Rust and WebAssembly, giving me a full-stack view from low-level file formats up to polished interfaces.",
+                s.t("I am writing to express my strong interest in the Senior Rust Engineer position at Meridian Software. Over the past six years, I have designed fast, resilient systems and desktop tools with an emphasis on small binary footprints, predictable performance, and thoughtful user experience."),
+                s.t("At Acme Cloud Systems, I led the migration of our core ingestion service to Rust, improving reliability while substantially lowering infrastructure cost. Beyond backend systems, I maintain local-first desktop software built in pure Rust and WebAssembly, giving me a full-stack view from low-level file formats up to polished interfaces."),
             ];
             for p in paras {
                 for line in cv.wrap_text(FONT_TIM, 10.5, p, cw) {
@@ -2613,7 +2932,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 14.0,
                 cy - 10.0,
                 accent,
-                "HIGHLIGHTS I WOULD BRING TO MERIDIAN",
+                s.t("HIGHLIGHTS I WOULD BRING TO MERIDIAN"),
             );
             cv.text_left(
                 FONT_TIM,
@@ -2621,7 +2940,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 14.0,
                 cy - 28.0,
                 ink,
-                "•  Reduced production memory footprint by 64% across core API services.",
+                s.t("•  Reduced production memory footprint by 64% across core API services."),
             );
             cv.text_left(
                 FONT_TIM,
@@ -2629,7 +2948,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 14.0,
                 cy - 44.0,
                 ink,
-                "•  Shipped cross-platform desktop releases with automated test coverage.",
+                s.t("•  Shipped cross-platform desktop releases with automated test coverage."),
             );
             cv.text_left(
                 FONT_TIM,
@@ -2637,18 +2956,18 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 14.0,
                 cy - 60.0,
                 ink,
-                "•  Mentored engineers on profiling, security hygiene, and clear code review.",
+                s.t("•  Mentored engineers on profiling, security hygiene, and clear code review."),
             );
             cy -= 96.0;
 
-            let closing_para = "I would welcome the opportunity to discuss how my background aligns with Meridian's upcoming roadmap. Thank you for your time and consideration.";
+            let closing_para = s.t("I would welcome the opportunity to discuss how my background aligns with Meridian's upcoming roadmap. Thank you for your time and consideration.");
             for line in cv.wrap_text(FONT_TIM, 10.5, closing_para, cw) {
                 cv.text_left(FONT_TIM, 10.5, mx, cy, ink, &line);
                 cy -= 15.8;
             }
 
             cy -= 26.0;
-            cv.text_left(FONT_TIM, 10.5, mx, cy, ink, "Sincerely,");
+            cv.text_left(FONT_TIM, 10.5, mx, cy, ink, s.t("Sincerely,"));
             cy -= 46.0;
             cv.hline(mx, mx + 180.0, cy + 6.0, 0.6, muted);
             cv.text_left(FONT_HEL_B, 11.0, mx, cy - 10.0, ink, "Alex Rivera");
@@ -2663,7 +2982,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
         }
 
         TemplateKind::Proposal => {
-            title = "Project Proposal";
+            title = s.t("Project Proposal");
             let indigo = (0.192, 0.180, 0.506);
             let cyan = (0.008, 0.518, 0.780);
             let mx = 46.0_f32;
@@ -2678,7 +2997,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 24.0,
                 766.0,
                 (0.56, 0.85, 0.98),
-                "PROJECT PROPOSAL",
+                s.t("PROJECT PROPOSAL"),
             );
             cv.text_left(
                 FONT_HEL_B,
@@ -2686,7 +3005,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 24.0,
                 738.0,
                 (1.0, 1.0, 1.0),
-                "Offline Document Workflow Upgrade",
+                s.t("Offline Document Workflow Upgrade"),
             );
             cv.text_left(
                 FONT_HEL,
@@ -2694,7 +3013,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 24.0,
                 712.0,
                 (0.82, 0.84, 0.96),
-                "Prepared for: Meridian Operations Team   •   Prepared by: Northstar Studio",
+                s.t("Prepared for: Meridian Operations Team   •   Prepared by: Northstar Studio"),
             );
             cv.text_left(
                 FONT_COU,
@@ -2702,7 +3021,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 24.0,
                 694.0,
                 (0.65, 0.87, 0.98),
-                "REF PROP-2026-14   |   VALID UNTIL JANUARY 31, 2027",
+                s.t("REF PROP-2026-14   |   VALID UNTIL JANUARY 31, 2027"),
             );
 
             // Executive Summary
@@ -2714,13 +3033,13 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 16.0,
                 641.0,
                 indigo,
-                "EXECUTIVE SUMMARY",
+                s.t("EXECUTIVE SUMMARY"),
             );
             let mut sy = 623.0;
             for line in cv.wrap_text(
                 FONT_HEL,
                 9.2,
-                "This proposal outlines a 6-week engagement to modernize Meridian's internal PDF review, signing, and archival process using a fast local-first desktop toolset. Goals include removing cloud subscription dependencies, standardizing templates, and cutting document turnaround time.",
+                s.t("This proposal outlines a 6-week engagement to modernize Meridian's internal PDF review, signing, and archival process using a fast local-first desktop toolset. Goals include removing cloud subscription dependencies, standardizing templates, and cutting document turnaround time."),
                 cw - 32.0,
             ) {
                 cv.text_left(FONT_HEL, 9.2, mx + 16.0, sy, slate, &line);
@@ -2728,29 +3047,29 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             // 2x2 Scope grid
-            cv.eyebrow(FONT_HEL_B, 7.4, mx, 558.0, indigo, "SCOPE & DELIVERABLES");
+            cv.eyebrow(FONT_HEL_B, 7.4, mx, 558.0, indigo, s.t("SCOPE & DELIVERABLES"));
             let gw = (cw - 14.0) * 0.5;
             let gh = 68.0;
             let deliverables = [
                 (
                     "01",
-                    "Workflow Discovery",
-                    "Audit current PDF creation, editing, and sign-off steps across teams.",
+                    s.t("Workflow Discovery"),
+                    s.t("Audit current PDF creation, editing, and sign-off steps across teams."),
                 ),
                 (
                     "02",
-                    "Template Library",
-                    "Build 8 reusable vector templates aligned with company branding.",
+                    s.t("Template Library"),
+                    s.t("Build 8 reusable vector templates aligned with company branding."),
                 ),
                 (
                     "03",
-                    "Editor & Signing Rollout",
-                    "Deploy offline desktop app, default handler rules, and quick guides.",
+                    s.t("Editor & Signing Rollout"),
+                    s.t("Deploy offline desktop app, default handler rules, and quick guides."),
                 ),
                 (
                     "04",
-                    "Training & Handoff",
-                    "Run live onboarding session with admin runbooks and verification tests.",
+                    s.t("Training & Handoff"),
+                    s.t("Run live onboarding session with admin runbooks and verification tests."),
                 ),
             ];
             for (i, (num, heading, desc)) in deliverables.iter().enumerate() {
@@ -2794,14 +3113,14 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             // Visual Timeline
-            cv.eyebrow(FONT_HEL_B, 7.4, mx, 370.0, indigo, "TIMELINE (6 WEEKS)");
+            cv.eyebrow(FONT_HEL_B, 7.4, mx, 370.0, indigo, s.t("TIMELINE (6 WEEKS)"));
             let tl_y = 336.0;
             cv.hline(mx + 30.0, page_w - mx - 30.0, tl_y, 2.0, (0.80, 0.84, 0.90));
             let phases = [
-                ("Week 1", "Discovery"),
-                ("Weeks 2-3", "Build"),
-                ("Weeks 4-5", "Rollout"),
-                ("Week 6", "Training"),
+                (s.t("Week 1"), s.t("Discovery")),
+                (s.t("Weeks 2-3"), s.t("Build")),
+                (s.t("Weeks 4-5"), s.t("Rollout")),
+                (s.t("Week 6"), s.t("Training")),
             ];
             for (i, (wk, label)) in phases.iter().enumerate() {
                 let px = mx + 52.0 + (i as f32) * ((cw - 104.0) / 3.0);
@@ -2817,7 +3136,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             }
 
             // Investment Table
-            cv.eyebrow(FONT_HEL_B, 7.4, mx, 286.0, indigo, "INVESTMENT SUMMARY");
+            cv.eyebrow(FONT_HEL_B, 7.4, mx, 286.0, indigo, s.t("INVESTMENT SUMMARY"));
             let mut iy = 258.0;
             cv.fill_rect(mx, iy, cw, 20.0, indigo);
             cv.eyebrow(
@@ -2826,7 +3145,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 12.0,
                 iy + 7.0,
                 (1.0, 1.0, 1.0),
-                "PHASE",
+                s.t("PHASE"),
             );
             cv.text_right(
                 FONT_HEL_B,
@@ -2834,12 +3153,12 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - mx - 12.0,
                 iy + 7.0,
                 (1.0, 1.0, 1.0),
-                "ESTIMATE",
+                s.t("ESTIMATE"),
             );
             for (phase, price) in [
-                ("01  Discovery & Process Mapping", "$1,200.00"),
-                ("02  Brand Templates & Desktop Setup", "$2,800.00"),
-                ("03  Training, QA & Handover Pack", "$950.00"),
+                (s.t("01  Discovery & Process Mapping"), "$1,200.00"),
+                (s.t("02  Brand Templates & Desktop Setup"), "$2,800.00"),
+                (s.t("03  Training, QA & Handover Pack"), "$950.00"),
             ] {
                 iy -= 26.0;
                 cv.text_left(FONT_HEL, 9.0, mx + 12.0, iy + 8.0, ink, phase);
@@ -2862,7 +3181,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 12.0,
                 iy + 9.0,
                 indigo,
-                "TOTAL PROJECT INVESTMENT",
+                s.t("TOTAL PROJECT INVESTMENT"),
             );
             cv.text_right(
                 FONT_HEL_B,
@@ -2875,18 +3194,18 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
 
             // Dual sign-off
             let sig_w = (cw - 48.0) * 0.5;
-            cv.eyebrow(FONT_HEL_B, 7.0, mx, 108.0, muted, "ACCEPTED BY (CLIENT)");
+            cv.eyebrow(FONT_HEL_B, 7.0, mx, 108.0, muted, s.t("ACCEPTED BY (CLIENT)"));
             cv.hline(mx, mx + sig_w, 72.0, 0.6, slate);
-            cv.text_left(FONT_HEL, 8.0, mx, 58.0, muted, "Name, Title & Date");
+            cv.text_left(FONT_HEL, 8.0, mx, 58.0, muted, s.t("Name, Title & Date"));
 
             let rx = mx + sig_w + 48.0;
-            cv.eyebrow(FONT_HEL_B, 7.0, rx, 108.0, muted, "APPROVED BY (PROVIDER)");
+            cv.eyebrow(FONT_HEL_B, 7.0, rx, 108.0, muted, s.t("APPROVED BY (PROVIDER)"));
             cv.hline(rx, rx + sig_w, 72.0, 0.6, slate);
-            cv.text_left(FONT_HEL, 8.0, rx, 58.0, muted, "Name, Title & Date");
+            cv.text_left(FONT_HEL, 8.0, rx, 58.0, muted, s.t("Name, Title & Date"));
         }
 
         TemplateKind::Contract => {
-            title = "Mutual Non-Disclosure Agreement";
+            title = s.t("Mutual Non-Disclosure Agreement");
             let mx = 68.0_f32;
             let cw = page_w - mx * 2.0;
 
@@ -2898,7 +3217,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w * 0.5,
                 750.0,
                 ink,
-                "MUTUAL NON-DISCLOSURE AGREEMENT",
+                s.t("MUTUAL NON-DISCLOSURE AGREEMENT"),
                 1.1,
             );
             cv.text_center(
@@ -2907,12 +3226,12 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w * 0.5,
                 732.0,
                 muted,
-                "Effective Date: December 24, 2026",
+                s.t("Effective Date: December 24, 2026"),
             );
             cv.hline(mx, page_w - mx, 720.0, 0.5, slate);
 
             let mut ly = 694.0;
-            let intro = "This Mutual Non-Disclosure Agreement (the \"Agreement\") is entered into by and between the parties identified below for the purpose of evaluating a potential business or technical collaboration (the \"Purpose\").";
+            let intro = s.t("This Mutual Non-Disclosure Agreement (the \"Agreement\") is entered into by and between the parties identified below for the purpose of evaluating a potential business or technical collaboration (the \"Purpose\").");
             for line in cv.wrap_text(FONT_TIM, 9.8, intro, cw) {
                 cv.text_left(FONT_TIM, 9.8, mx, ly, ink, &line);
                 ly -= 14.2;
@@ -2930,14 +3249,14 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 Some(surface),
                 Some((rule, 0.7)),
             );
-            cv.text_left(FONT_HEL_B, 7.2, mx + 12.0, ly - 10.0, slate, "PARTY A");
+            cv.text_left(FONT_HEL_B, 7.2, mx + 12.0, ly - 10.0, slate, s.t("PARTY A"));
             cv.text_left(
                 FONT_TIM_B,
                 9.8,
                 mx + 12.0,
                 ly - 26.0,
                 ink,
-                "[Company A Legal Name]",
+                s.t("[Company A Legal Name]"),
             );
             cv.text_left(
                 FONT_TIM,
@@ -2945,7 +3264,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx + 12.0,
                 ly - 40.0,
                 muted,
-                "[Street Address, City, Country]",
+                s.t("[Street Address, City, Country]"),
             );
 
             let pbx = mx + pw + 16.0;
@@ -2958,14 +3277,14 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 Some(surface),
                 Some((rule, 0.7)),
             );
-            cv.text_left(FONT_HEL_B, 7.2, pbx + 12.0, ly - 10.0, slate, "PARTY B");
+            cv.text_left(FONT_HEL_B, 7.2, pbx + 12.0, ly - 10.0, slate, s.t("PARTY B"));
             cv.text_left(
                 FONT_TIM_B,
                 9.8,
                 pbx + 12.0,
                 ly - 26.0,
                 ink,
-                "[Company B Legal Name]",
+                s.t("[Company B Legal Name]"),
             );
             cv.text_left(
                 FONT_TIM,
@@ -2973,44 +3292,44 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 pbx + 12.0,
                 ly - 40.0,
                 muted,
-                "[Street Address, City, Country]",
+                s.t("[Street Address, City, Country]"),
             );
             ly -= 76.0;
 
             type Clause<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
             let clauses: &[Clause<'_>] = &[
                 (
-                    "1. Confidential Information",
-                    "\"Confidential Information\" means any non-public business, technical, financial, or customer information disclosed by one party (\"Disclosing Party\") to the other (\"Receiving Party\"), whether orally or in writing, that is marked confidential or would reasonably be understood to be confidential.",
+                    s.t("1. Confidential Information"),
+                    s.t("\"Confidential Information\" means any non-public business, technical, financial, or customer information disclosed by one party (\"Disclosing Party\") to the other (\"Receiving Party\"), whether orally or in writing, that is marked confidential or would reasonably be understood to be confidential."),
                     &[],
                 ),
                 (
-                    "2. Obligations of Confidentiality",
-                    "The Receiving Party agrees to:",
+                    s.t("2. Obligations of Confidentiality"),
+                    s.t("The Receiving Party agrees to:"),
                     &[
                         (
-                            "(a)",
-                            "use Confidential Information solely to evaluate or carry out the Purpose;",
+                            s.t("(a)"),
+                            s.t("use Confidential Information solely to evaluate or carry out the Purpose;"),
                         ),
                         (
-                            "(b)",
-                            "protect such information using at least reasonable care and limit access to personnel with a need to know who are bound by confidentiality duties.",
+                            s.t("(b)"),
+                            s.t("protect such information using at least reasonable care and limit access to personnel with a need to know who are bound by confidentiality duties."),
                         ),
                     ],
                 ),
                 (
-                    "3. Exclusions",
-                    "Obligations under Section 2 do not apply to information that becomes publicly available without breach, was rightfully known prior to disclosure, is independently developed without use of Confidential Information, or is required to be disclosed by law.",
+                    s.t("3. Exclusions"),
+                    s.t("Obligations under Section 2 do not apply to information that becomes publicly available without breach, was rightfully known prior to disclosure, is independently developed without use of Confidential Information, or is required to be disclosed by law."),
                     &[],
                 ),
                 (
-                    "4. Term & Return of Materials",
-                    "This Agreement remains in effect for two (2) years from the Effective Date, and confidentiality obligations survive for three (3) years after termination. Upon written request, the Receiving Party shall promptly return or destroy all Confidential Information.",
+                    s.t("4. Term & Return of Materials"),
+                    s.t("This Agreement remains in effect for two (2) years from the Effective Date, and confidentiality obligations survive for three (3) years after termination. Upon written request, the Receiving Party shall promptly return or destroy all Confidential Information."),
                     &[],
                 ),
                 (
-                    "5. Governing Law",
-                    "This Agreement shall be governed by and construed in accordance with the laws of [Jurisdiction], without regard to its conflict-of-laws principles.",
+                    s.t("5. Governing Law"),
+                    s.t("This Agreement shall be governed by and construed in accordance with the laws of [Jurisdiction], without regard to its conflict-of-laws principles."),
                     &[],
                 ),
             ];
@@ -3039,17 +3358,17 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
 
             // Formal dual signature block
             cv.hline(mx, page_w - mx, 198.0, 0.5, rule);
-            cv.text_left(FONT_TIM_I, 9.2, mx, 182.0, slate, "IN WITNESS WHEREOF, the parties have executed this Agreement as of the Effective Date.");
+            cv.text_left(FONT_TIM_I, 9.2, mx, 182.0, slate, s.t("IN WITNESS WHEREOF, the parties have executed this Agreement as of the Effective Date."));
 
-            for (col_idx, label) in ["PARTY A", "PARTY B"].iter().enumerate() {
+            for (col_idx, label) in [s.t("PARTY A"), s.t("PARTY B")].iter().enumerate() {
                 let sx = mx + (col_idx as f32) * (pw + 16.0);
                 cv.text_left(FONT_HEL_B, 7.3, sx, 160.0, slate, label);
                 cv.hline(sx, sx + pw - 8.0, 128.0, 0.6, ink);
-                cv.text_left(FONT_TIM, 8.2, sx, 117.0, muted, "Signature");
+                cv.text_left(FONT_TIM, 8.2, sx, 117.0, muted, s.t("Signature"));
                 cv.hline(sx, sx + pw - 8.0, 96.0, 0.5, slate);
-                cv.text_left(FONT_TIM, 8.2, sx, 85.0, muted, "Printed Name & Title");
+                cv.text_left(FONT_TIM, 8.2, sx, 85.0, muted, s.t("Printed Name & Title"));
                 cv.hline(sx, sx + pw - 8.0, 66.0, 0.5, slate);
-                cv.text_left(FONT_TIM, 8.2, sx, 55.0, muted, "Date");
+                cv.text_left(FONT_TIM, 8.2, sx, 55.0, muted, s.t("Date"));
             }
 
             cv.hline(mx, page_w - mx, 38.0, 0.5, rule);
@@ -3059,13 +3378,13 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 mx,
                 26.0,
                 muted,
-                "Confidential Template  •  Review with legal counsel before signing",
+                s.t("Confidential Template  •  Review with legal counsel before signing"),
             );
-            cv.text_right(FONT_TIM, 7.8, page_w - mx, 26.0, muted, "Page 1 of 1");
+            cv.text_right(FONT_TIM, 7.8, page_w - mx, 26.0, muted, s.t("Page 1 of 1"));
         }
 
         TemplateKind::Certificate => {
-            title = "Certificate of Achievement";
+            title = s.t("Certificate of Achievement");
             let navy = (0.059, 0.161, 0.259);
             let gold = (0.706, 0.533, 0.180);
             let gold_soft = (0.855, 0.745, 0.490);
@@ -3095,10 +3414,10 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 cx,
                 496.0,
                 gold,
-                "CERTIFICATE OF ACHIEVEMENT",
+                s.t("CERTIFICATE OF ACHIEVEMENT"),
                 2.6,
             );
-            cv.text_center(FONT_TIM_B, 34.0, cx, 444.0, navy, "Honor & Excellence");
+            cv.text_center(FONT_TIM_B, 34.0, cx, 444.0, navy, s.t("Honor & Excellence"));
             // Ornamental gold divider with diamond
             cv.hline(cx - 170.0, cx - 18.0, 424.0, 0.8, gold);
             cv.hline(cx + 18.0, cx + 170.0, 424.0, 0.8, gold);
@@ -3112,11 +3431,11 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 gold,
             );
 
-            cv.text_center_tracked(FONT_HEL, 9.5, cx, 384.0, slate, "PROUDLY PRESENTED TO", 1.8);
+            cv.text_center_tracked(FONT_HEL, 9.5, cx, 384.0, slate, s.t("PROUDLY PRESENTED TO"), 1.8);
             cv.text_center(FONT_TIM_I, 36.0, cx, 330.0, ink, "Alex Rivera");
             cv.hline(cx - 210.0, cx + 210.0, 316.0, 0.9, gold);
 
-            let citation = "In recognition of outstanding dedication, technical craftsmanship, and meaningful contribution to the Open Systems Engineering Program completed with distinction in December 2026.";
+            let citation = s.t("In recognition of outstanding dedication, technical craftsmanship, and meaningful contribution to the Open Systems Engineering Program completed with distinction in December 2026.");
             let mut cy = 278.0;
             for line in cv.wrap_text(FONT_TIM, 12.2, citation, 540.0) {
                 cv.text_center(FONT_TIM, 12.2, cx, cy, slate, &line);
@@ -3126,12 +3445,12 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             // Bottom 3-column footer: left sig, center medallion, right date/id
             cv.hline(104.0, 294.0, 118.0, 0.8, navy);
             cv.text_center(FONT_TIM_B, 10.5, 199.0, 100.0, ink, "Jordan Ellis");
-            cv.text_center(FONT_HEL, 8.0, 199.0, 86.0, muted, "PROGRAM DIRECTOR");
+            cv.text_center(FONT_HEL, 8.0, 199.0, 86.0, muted, s.t("PROGRAM DIRECTOR"));
 
             cv.seal_rosette(cx, 126.0, 42.0, 35.0, 18, gold);
             cv.circle(cx, 126.0, 29.0, Some(navy), Some((gold_soft, 1.2)));
             cv.circle(cx, 126.0, 24.0, None, Some((gold, 0.6)));
-            cv.text_center_tracked(FONT_HEL_B, 7.0, cx, 134.0, gold_soft, "OFFICIAL", 0.9);
+            cv.text_center_tracked(FONT_HEL_B, 7.0, cx, 134.0, gold_soft, s.t("OFFICIAL"), 0.9);
             cv.text_center(FONT_TIM_B, 13.0, cx, 118.0, (1.0, 1.0, 1.0), "2026");
 
             cv.hline(page_w - 294.0, page_w - 104.0, 118.0, 0.8, navy);
@@ -3141,7 +3460,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - 199.0,
                 100.0,
                 ink,
-                "December 24, 2026",
+                s.t("December 24, 2026"),
             );
             cv.text_center(
                 FONT_COU,
@@ -3149,9 +3468,24 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
                 page_w - 199.0,
                 86.0,
                 muted,
-                "ID: PB-2026-0042",
+                s.t("ID: PB-2026-0042"),
             );
         }
+    }
+
+    let unicode_fonts = cv.finalize_unicode(&mut doc)?;
+    if !unicode_fonts.is_empty() {
+        let mut font_dict = dictionary! {
+            "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4,
+            "F5" => f5, "F6" => f6, "F7" => f7, "F8" => f8,
+        };
+        for (key, font_id) in unicode_fonts {
+            font_dict.set(key.as_bytes(), Object::Reference(font_id));
+        }
+        doc.objects.insert(
+            resources_id,
+            Object::Dictionary(dictionary! { "Font" => font_dict }),
+        );
     }
 
     let content_id = doc.add_object(Stream::new(
@@ -3187,4 +3521,133 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
 
     crate::save_doc_atomic(&mut doc, output)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod template_unicode_tests {
+    use super::*;
+
+    #[test]
+    fn unicode_anchor_math() {
+        assert_eq!(unicode_anchor_x(TemplateTextAlign::Left, 100.0, 40.0), 100.0);
+        assert_eq!(unicode_anchor_x(TemplateTextAlign::Right, 100.0, 40.0), 60.0);
+        assert_eq!(unicode_anchor_x(TemplateTextAlign::Center, 100.0, 40.0), 80.0);
+    }
+
+    #[test]
+    fn rtl_canvas_mirrors_points_rects_and_text_anchors() {
+        let mut cv = TemplateCanvas::new();
+        cv.rtl = true;
+        cv.page_w = 600.0;
+        assert_eq!(cv.mx(48.0), 552.0);
+        assert_eq!(cv.mrx(48.0, 200.0), 352.0);
+        // Start-anchored text becomes right-anchored at the mirrored edge.
+        cv.localized = true;
+        cv.text_left(FONT_HEL, 10.0, 48.0, 700.0, (0.0, 0.0, 0.0), "\u{0641}\u{0627}\u{062a}\u{0648}\u{0631}\u{0629}");
+        let run = cv.unicode_runs.last().expect("unicode run");
+        assert_eq!(run.anchor_x, 552.0);
+        assert!(matches!(run.align, TemplateTextAlign::Right));
+        // End-anchored text becomes left-anchored at the mirrored edge.
+        cv.text_right(FONT_HEL, 10.0, 552.0, 700.0, (0.0, 0.0, 0.0), "\u{0627}\u{0644}\u{0645}\u{062c}\u{0645}\u{0648}\u{0639}");
+        let run = cv.unicode_runs.last().expect("unicode run");
+        assert_eq!(run.anchor_x, 48.0);
+        assert!(matches!(run.align, TemplateTextAlign::Left));
+        // LTR canvas never mirrors.
+        let ltr = TemplateCanvas::new();
+        assert_eq!(ltr.mx(48.0), 48.0);
+        assert_eq!(ltr.mrx(48.0, 200.0), 48.0);
+    }
+
+    #[test]
+    fn canvas_without_unicode_runs_finalizes_as_noop() {
+        let mut doc = Document::with_version("1.5");
+        let mut cv = TemplateCanvas::new();
+        cv.text_left(FONT_HEL, 10.0, 48.0, 700.0, (0.0, 0.0, 0.0), "Invoice");
+        let ops_before = cv.ops.len();
+        let fonts = cv.finalize_unicode(&mut doc).expect("no-op finalize");
+        assert!(fonts.is_empty());
+        assert_eq!(cv.ops.len(), ops_before);
+        assert!(doc.objects.is_empty(), "LTR path must add no objects");
+    }
+
+    #[test]
+    fn arabic_invoice_embeds_os_font_and_extracts_logically() {
+        let dir = std::env::temp_dir().join(format!(
+            "paperbat-template-unicode-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let plain = dir.join("invoice-plain.pdf");
+        let sample = dir.join("invoice-arabic-sample.pdf");
+        create_template_pdf(TemplateKind::Invoice, &plain).expect("plain invoice");
+        match create_template_pdf_localized(TemplateKind::Invoice, &sample, "ar") {
+            Ok(()) => {}
+            Err(e) => {
+                // Clean fallback: no installed embeddable font covers Arabic
+                // on this machine, so generation fails clearly and writes
+                // nothing instead of emitting broken glyphs.
+                assert!(!sample.exists(), "no partial output on font failure");
+                eprintln!("skipping Arabic sample assertions: {e}");
+                return;
+            }
+        }
+        let plain_len = std::fs::metadata(&plain).expect("plain meta").len();
+        let sample_len = std::fs::metadata(&sample).expect("sample meta").len();
+        eprintln!("invoice plain={plain_len}B arabic={sample_len}B");
+        assert!(sample_len > plain_len, "embedded subset font adds bytes");
+
+        let bytes = std::fs::read(&sample).expect("read sample");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("Identity-H"), "Type0 Identity-H font embedded");
+        assert!(text.contains("ToUnicode"), "logical ToUnicode CMap embedded");
+
+        let extracted = extract_text(&sample, None).expect("extract sample text");
+        assert!(
+            extracted.contains("فاتورة"),
+            "Arabic title extracts in logical order, got: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("2026"),
+            "embedded Latin digits survive bidi, got: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("المبلغ") && extracted.contains("المستحق"),
+            "localized totals extract, got: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("45-910283"),
+            "hyphenated tax id keeps its order inside Arabic text, got: {extracted:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untranslated_locale_falls_back_to_identical_english() {
+        let dir = std::env::temp_dir().join(format!(
+            "paperbat-template-fallback-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for kind in [
+            TemplateKind::Invoice,
+            TemplateKind::Resume,
+            TemplateKind::MeetingNotes,
+            TemplateKind::Flyer,
+            TemplateKind::CoverLetter,
+            TemplateKind::Proposal,
+            TemplateKind::Contract,
+            TemplateKind::Certificate,
+        ] {
+            let en = dir.join("en.pdf");
+            let fr = dir.join("fr.pdf");
+            create_template_pdf(kind, &en).expect("english template");
+            create_template_pdf_localized(kind, &fr, "fr").expect("fallback template");
+            assert_eq!(
+                std::fs::read(&en).expect("read en"),
+                std::fs::read(&fr).expect("read fr"),
+                "untranslated locale must be byte-identical to English"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

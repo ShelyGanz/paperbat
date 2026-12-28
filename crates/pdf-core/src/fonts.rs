@@ -1342,6 +1342,17 @@ fn lam_alef_ligature(next: char, join_prev: bool) -> Option<char> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ArabicPos {
+    None,
+    Isol,
+    Init,
+    Medi,
+    Fina,
+    LamAlefIsol,
+    LamAlefFina,
+}
+
 #[derive(Clone)]
 struct LogicalGlyph {
     shaped: char,
@@ -1350,6 +1361,422 @@ struct LogicalGlyph {
     cluster: usize,
     bidi_level: u8,
     is_mark: bool,
+    arabic_pos: ArabicPos,
+    ligature_pair: Option<(char, char)>,
+}
+
+/// Pure-Rust OpenType `GSUB` lookup tables for Arabic/Persian/Kurdish/Urdu contextual
+/// joining (`isol`, `init`, `medi`, `fina`) and mandatory ligatures (`rlig`, `liga`).
+/// Enables modern OpenType Persian fonts (e.g., Vazirmatn, Noto Sans Arabic, IRANSans)
+/// that omit legacy Presentation Forms from `cmap` to shape connected glyphs natively.
+#[derive(Default, Debug)]
+struct ArabicGsub {
+    isol: HashMap<u16, u16>,
+    init: HashMap<u16, u16>,
+    medi: HashMap<u16, u16>,
+    fina: HashMap<u16, u16>,
+    ligs: HashMap<(u16, u16), u16>,
+}
+
+impl ArabicGsub {
+    fn substitute_single(&self, pos: ArabicPos, base_gid: u16) -> Option<u16> {
+        let map = match pos {
+            ArabicPos::Isol => &self.isol,
+            ArabicPos::Init => &self.init,
+            ArabicPos::Medi => &self.medi,
+            ArabicPos::Fina => &self.fina,
+            ArabicPos::None | ArabicPos::LamAlefIsol | ArabicPos::LamAlefFina => return None,
+        };
+        map.get(&base_gid).copied().filter(|&g| g != 0)
+    }
+
+    fn substitute_ligature(&self, first_gid: u16, second_gid: u16) -> Option<u16> {
+        self.ligs
+            .get(&(first_gid, second_gid))
+            .copied()
+            .filter(|&g| g != 0)
+    }
+}
+
+fn parse_gsub_coverage(subtable: &[u8], cov_off: usize) -> Vec<u16> {
+    let Some(cov) = subtable.get(cov_off..) else {
+        return Vec::new();
+    };
+    let Some(fmt) = read_u16_be(cov, 0) else {
+        return Vec::new();
+    };
+    match fmt {
+        1 => {
+            let count = read_u16_be(cov, 2).unwrap_or(0) as usize;
+            let mut out = Vec::with_capacity(count.min(4096));
+            for i in 0..count {
+                let Some(gid) = read_u16_be(cov, 4 + i * 2) else {
+                    break;
+                };
+                out.push(gid);
+            }
+            out
+        }
+        2 => {
+            let range_count = read_u16_be(cov, 2).unwrap_or(0) as usize;
+            let mut entries: Vec<(u16, u16)> = Vec::new();
+            for i in 0..range_count {
+                let base = 4 + i * 6;
+                let (Some(start_gid), Some(end_gid), Some(start_cov)) = (
+                    read_u16_be(cov, base),
+                    read_u16_be(cov, base + 2),
+                    read_u16_be(cov, base + 4),
+                ) else {
+                    break;
+                };
+                if end_gid < start_gid {
+                    continue;
+                }
+                let span = (end_gid - start_gid) as usize + 1;
+                if span > 4096 || entries.len().saturating_add(span) > 16_384 {
+                    break;
+                }
+                for offset in 0..span {
+                    entries.push((
+                        start_cov.saturating_add(offset as u16),
+                        start_gid.saturating_add(offset as u16),
+                    ));
+                }
+            }
+            entries.sort_by_key(|&(idx, _)| idx);
+            entries.into_iter().map(|(_, gid)| gid).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn apply_gsub_single_subtable(subtable: &[u8], target: &mut HashMap<u16, u16>) {
+    let Some(fmt) = read_u16_be(subtable, 0) else {
+        return;
+    };
+    let Some(cov_off) = read_u16_be(subtable, 2).map(|v| v as usize) else {
+        return;
+    };
+    let covered = parse_gsub_coverage(subtable, cov_off);
+    match fmt {
+        1 => {
+            let Some(delta) = read_i16_be(subtable, 4) else {
+                return;
+            };
+            for gid in covered {
+                let sub = (gid as i32 + delta as i32) as u16;
+                if sub != 0 {
+                    target.entry(gid).or_insert(sub);
+                }
+            }
+        }
+        2 => {
+            let count = read_u16_be(subtable, 4).unwrap_or(0) as usize;
+            for (idx, gid) in covered.into_iter().enumerate() {
+                if idx >= count {
+                    break;
+                }
+                if let Some(sub) = read_u16_be(subtable, 6 + idx * 2)
+                    && sub != 0
+                {
+                    target.entry(gid).or_insert(sub);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_gsub_ligature_subtable(subtable: &[u8], target: &mut HashMap<(u16, u16), u16>) {
+    if read_u16_be(subtable, 0) != Some(1) {
+        return;
+    }
+    let Some(cov_off) = read_u16_be(subtable, 2).map(|v| v as usize) else {
+        return;
+    };
+    let set_count = read_u16_be(subtable, 4).unwrap_or(0) as usize;
+    let covered = parse_gsub_coverage(subtable, cov_off);
+    for (idx, first_gid) in covered.into_iter().enumerate() {
+        if idx >= set_count {
+            break;
+        }
+        let Some(set_off) = read_u16_be(subtable, 6 + idx * 2).map(|v| v as usize) else {
+            continue;
+        };
+        let Some(lig_set) = subtable.get(set_off..) else {
+            continue;
+        };
+        let lig_count = read_u16_be(lig_set, 0).unwrap_or(0) as usize;
+        for m in 0..lig_count {
+            let Some(lig_off) = read_u16_be(lig_set, 2 + m * 2).map(|v| v as usize) else {
+                break;
+            };
+            let Some(lig) = lig_set.get(lig_off..) else {
+                continue;
+            };
+            let (Some(lig_gid), Some(comp_count)) = (read_u16_be(lig, 0), read_u16_be(lig, 2))
+            else {
+                continue;
+            };
+            if comp_count == 2
+                && lig_gid != 0
+                && let Some(second_gid) = read_u16_be(lig, 4)
+            {
+                target.entry((first_gid, second_gid)).or_insert(lig_gid);
+            }
+        }
+    }
+}
+
+fn apply_gsub_lookup(
+    lookup_list: &[u8],
+    lookup_idx: u16,
+    single_target: Option<&mut HashMap<u16, u16>>,
+    lig_target: Option<&mut HashMap<(u16, u16), u16>>,
+) {
+    let lookup_count = read_u16_be(lookup_list, 0).unwrap_or(0) as usize;
+    let idx = lookup_idx as usize;
+    if idx >= lookup_count {
+        return;
+    }
+    let Some(lookup_off) = read_u16_be(lookup_list, 2 + idx * 2).map(|v| v as usize) else {
+        return;
+    };
+    let Some(lookup) = lookup_list.get(lookup_off..) else {
+        return;
+    };
+    let (Some(ltype), Some(sub_count)) = (
+        read_u16_be(lookup, 0),
+        read_u16_be(lookup, 4).map(|v| v as usize),
+    ) else {
+        return;
+    };
+
+    let mut single_target = single_target;
+    let mut lig_target = lig_target;
+    for s in 0..sub_count {
+        let Some(sub_off) = read_u16_be(lookup, 6 + s * 2).map(|v| v as usize) else {
+            break;
+        };
+        let Some(mut sub) = lookup.get(sub_off..) else {
+            continue;
+        };
+        let mut eff_type = ltype;
+        if eff_type == 7 {
+            // ExtensionSubst Format 1
+            if read_u16_be(sub, 0) != Some(1) {
+                continue;
+            }
+            let (Some(ext_type), Some(ext_off)) =
+                (read_u16_be(sub, 2), read_u32_be(sub, 4).map(|v| v as usize))
+            else {
+                continue;
+            };
+            let Some(ext_sub) = sub.get(ext_off..) else {
+                continue;
+            };
+            eff_type = ext_type;
+            sub = ext_sub;
+        }
+        match eff_type {
+            1 => {
+                if let Some(ref mut map) = single_target {
+                    apply_gsub_single_subtable(sub, map);
+                }
+            }
+            4 => {
+                if let Some(ref mut map) = lig_target {
+                    apply_gsub_ligature_subtable(sub, map);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_langsys_features(lang_sys: &[u8], out: &mut Vec<u16>) {
+    if let Some(req) = read_u16_be(lang_sys, 2)
+        && req != 0xFFFF
+        && !out.contains(&req)
+    {
+        out.push(req);
+    }
+    let count = read_u16_be(lang_sys, 4).unwrap_or(0) as usize;
+    for i in 0..count {
+        let Some(fi) = read_u16_be(lang_sys, 6 + i * 2) else {
+            break;
+        };
+        if !out.contains(&fi) {
+            out.push(fi);
+        }
+    }
+}
+
+fn parse_arabic_gsub(data: &[u8], tables: &HashMap<[u8; 4], TableRecord>) -> ArabicGsub {
+    let mut out = ArabicGsub::default();
+    let Some(rec) = tables.get(b"GSUB") else {
+        return out;
+    };
+    let Some(gsub) = data.get(rec.offset..rec.offset + rec.length) else {
+        return out;
+    };
+    if read_u16_be(gsub, 0) != Some(1) {
+        return out;
+    }
+    let (Some(script_off), Some(feature_off), Some(lookup_off)) = (
+        read_u16_be(gsub, 4).map(|v| v as usize),
+        read_u16_be(gsub, 6).map(|v| v as usize),
+        read_u16_be(gsub, 8).map(|v| v as usize),
+    ) else {
+        return out;
+    };
+    let (Some(script_list), Some(feature_list), Some(lookup_list)) = (
+        gsub.get(script_off..),
+        gsub.get(feature_off..),
+        gsub.get(lookup_off..),
+    ) else {
+        return out;
+    };
+
+    // Prefer `arab` script, falling back to `DFLT`.
+    let script_count = read_u16_be(script_list, 0).unwrap_or(0) as usize;
+    let mut arab_script: Option<&[u8]> = None;
+    let mut dflt_script: Option<&[u8]> = None;
+    for i in 0..script_count {
+        let base = 2 + i * 6;
+        let Some(tag) = script_list.get(base..base + 4) else {
+            break;
+        };
+        let Some(off) = read_u16_be(script_list, base + 4).map(|v| v as usize) else {
+            break;
+        };
+        if tag == b"arab" {
+            arab_script = script_list.get(off..);
+            break;
+        } else if tag == b"DFLT" {
+            dflt_script = script_list.get(off..);
+        }
+    }
+    let Some(script) = arab_script.or(dflt_script) else {
+        return out;
+    };
+
+    let mut feature_indices: Vec<u16> = Vec::new();
+    // Prefer Persian (`FAR `) LangSys overrides first if present, then DefaultLangSys.
+    let lang_count = read_u16_be(script, 2).unwrap_or(0) as usize;
+    for i in 0..lang_count {
+        let base = 4 + i * 6;
+        let Some(tag) = script.get(base..base + 4) else {
+            break;
+        };
+        let Some(off) = read_u16_be(script, base + 4).map(|v| v as usize) else {
+            break;
+        };
+        if tag == b"FAR "
+            && let Some(ls) = script.get(off..)
+        {
+            collect_langsys_features(ls, &mut feature_indices);
+        }
+    }
+    if let Some(def_off) = read_u16_be(script, 0).map(|v| v as usize)
+        && def_off != 0
+        && let Some(def_ls) = script.get(def_off..)
+    {
+        collect_langsys_features(def_ls, &mut feature_indices);
+    }
+
+    let feature_count = read_u16_be(feature_list, 0).unwrap_or(0) as usize;
+    for fi in feature_indices {
+        let idx = fi as usize;
+        if idx >= feature_count {
+            continue;
+        }
+        let base = 2 + idx * 6;
+        let Some(tag) = feature_list.get(base..base + 4) else {
+            continue;
+        };
+        let Some(off) = read_u16_be(feature_list, base + 4).map(|v| v as usize) else {
+            continue;
+        };
+        let Some(feat) = feature_list.get(off..) else {
+            continue;
+        };
+        let lcount = read_u16_be(feat, 2).unwrap_or(0) as usize;
+        for k in 0..lcount {
+            let Some(lidx) = read_u16_be(feat, 4 + k * 2) else {
+                break;
+            };
+            match tag {
+                b"isol" => apply_gsub_lookup(lookup_list, lidx, Some(&mut out.isol), None),
+                b"init" => apply_gsub_lookup(lookup_list, lidx, Some(&mut out.init), None),
+                b"medi" => apply_gsub_lookup(lookup_list, lidx, Some(&mut out.medi), None),
+                b"fina" => apply_gsub_lookup(lookup_list, lidx, Some(&mut out.fina), None),
+                b"rlig" | b"liga" => {
+                    apply_gsub_lookup(lookup_list, lidx, None, Some(&mut out.ligs))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_shaped_gid(
+    fmt4: Option<&[u8]>,
+    fmt12: Option<&[u8]>,
+    gsub: &ArabicGsub,
+    g: &LogicalGlyph,
+) -> u16 {
+    match g.arabic_pos {
+        ArabicPos::Isol | ArabicPos::Init | ArabicPos::Medi | ArabicPos::Fina => {
+            let base_gid = cmap_lookup_char(fmt4, fmt12, g.fallback);
+            if base_gid != 0
+                && let Some(sub_gid) = gsub.substitute_single(g.arabic_pos, base_gid)
+            {
+                return sub_gid;
+            }
+            let pf_gid = cmap_lookup_char(fmt4, fmt12, g.shaped);
+            if pf_gid != 0 {
+                return pf_gid;
+            }
+            base_gid
+        }
+        ArabicPos::LamAlefIsol | ArabicPos::LamAlefFina => {
+            if let Some((lam_ch, alef_ch)) = g.ligature_pair {
+                let lam_base = cmap_lookup_char(fmt4, fmt12, lam_ch);
+                let alef_base = cmap_lookup_char(fmt4, fmt12, alef_ch);
+                if lam_base != 0 && alef_base != 0 {
+                    let lam_pos = if g.arabic_pos == ArabicPos::LamAlefFina {
+                        ArabicPos::Medi
+                    } else {
+                        ArabicPos::Init
+                    };
+                    let lam_shaped = gsub
+                        .substitute_single(lam_pos, lam_base)
+                        .unwrap_or(lam_base);
+                    let alef_shaped = gsub
+                        .substitute_single(ArabicPos::Fina, alef_base)
+                        .unwrap_or(alef_base);
+                    if let Some(lig_gid) = gsub
+                        .substitute_ligature(lam_shaped, alef_shaped)
+                        .or_else(|| gsub.substitute_ligature(lam_base, alef_base))
+                    {
+                        return lig_gid;
+                    }
+                }
+            }
+            cmap_lookup_char(fmt4, fmt12, g.shaped)
+        }
+        ArabicPos::None => {
+            let gid = cmap_lookup_char(fmt4, fmt12, g.shaped);
+            if gid != 0 {
+                gid
+            } else {
+                cmap_lookup_char(fmt4, fmt12, g.fallback)
+            }
+        }
+    }
 }
 
 fn shape_unicode_line(line: &str) -> (Vec<LogicalGlyph>, bool) {
@@ -1454,6 +1881,8 @@ fn shape_unicode_line(line: &str) -> (Vec<LogicalGlyph>, bool) {
                 cluster,
                 bidi_level,
                 is_mark: true,
+                arabic_pos: ArabicPos::None,
+                ligature_pair: None,
             });
             i += 1;
             cluster += 1;
@@ -1482,6 +1911,12 @@ fn shape_unicode_line(line: &str) -> (Vec<LogicalGlyph>, bool) {
                         cluster,
                         bidi_level,
                         is_mark: false,
+                        arabic_pos: if join_prev {
+                            ArabicPos::LamAlefFina
+                        } else {
+                            ArabicPos::LamAlefIsol
+                        },
+                        ligature_pair: Some((ch, chars[look])),
                     });
                     i = look + 1;
                     cluster += 1;
@@ -1490,19 +1925,31 @@ fn shape_unicode_line(line: &str) -> (Vec<LogicalGlyph>, bool) {
             }
         }
 
-        let shaped = if let Some(forms) = arabic_forms(ch) {
+        let (shaped, arabic_pos) = if let Some(forms) = arabic_forms(ch) {
             let jp = prev_base_join_next(i);
             let jn = next_base_join_prev(i);
             match (jp, jn) {
-                (true, true) => forms.medial.unwrap_or(forms.final_form),
-                (true, false) => forms.final_form,
-                (false, true) => forms.initial.unwrap_or(forms.isolated),
-                (false, false) => forms.isolated,
+                (true, true) => {
+                    if let Some(m) = forms.medial {
+                        (m, ArabicPos::Medi)
+                    } else {
+                        (forms.final_form, ArabicPos::Fina)
+                    }
+                }
+                (true, false) => (forms.final_form, ArabicPos::Fina),
+                (false, true) => {
+                    if let Some(init) = forms.initial {
+                        (init, ArabicPos::Init)
+                    } else {
+                        (forms.isolated, ArabicPos::Isol)
+                    }
+                }
+                (false, false) => (forms.isolated, ArabicPos::Isol),
             }
         } else if bidi_level % 2 == 1 {
-            mirror_rtl_bracket(ch)
+            (mirror_rtl_bracket(ch), ArabicPos::None)
         } else {
-            ch
+            (ch, ArabicPos::None)
         };
 
         out.push(LogicalGlyph {
@@ -1512,6 +1959,8 @@ fn shape_unicode_line(line: &str) -> (Vec<LogicalGlyph>, bool) {
             cluster,
             bidi_level,
             is_mark: false,
+            arabic_pos,
+            ligature_pair: None,
         });
         i += 1;
         cluster += 1;
@@ -1661,7 +2110,14 @@ pub(crate) fn build_unicode_fallback_font_obj(
         (pref_rank, b_pen + i_pen)
     });
 
-    let mut chosen: Option<(&FontFileEntry, Vec<u8>, ParsedTtfMetrics, usize)> = None;
+    let mut chosen: Option<(&FontFileEntry, Vec<u8>, ParsedTtfMetrics, usize, ArabicGsub)> = None;
+    let mut fallback_unshaped: Option<(
+        &FontFileEntry,
+        Vec<u8>,
+        ParsedTtfMetrics,
+        usize,
+        ArabicGsub,
+    )> = None;
     for entry in ranked {
         let Ok(raw) = std::fs::read(&entry.path) else {
             continue;
@@ -1680,12 +2136,32 @@ pub(crate) fn build_unicode_fallback_font_obj(
         if fmt4.is_none() && fmt12.is_none() {
             continue;
         }
-        let all_covered = required_fallbacks
-            .iter()
-            .all(|&ch| cmap_lookup_char(fmt4, fmt12, ch) != 0);
+        let gsub = parse_arabic_gsub(&raw, &tables);
+        let all_covered = required_fallbacks.iter().all(|&ch| {
+            cmap_lookup_char(fmt4, fmt12, ch) != 0
+                || shaped_lines.iter().any(|(gl, _)| {
+                    gl.iter()
+                        .any(|g| g.fallback == ch && resolve_shaped_gid(fmt4, fmt12, &gsub, g) != 0)
+                })
+        });
         if !all_covered {
             continue;
         }
+        // Check that every contextual Arabic/Persian glyph can actually be shaped
+        // (via OpenType GSUB or Presentation Forms in cmap), avoiding disconnected fallback letters.
+        let can_shape_all = shaped_lines.iter().all(|(gl, _)| {
+            gl.iter().all(|g| match g.arabic_pos {
+                ArabicPos::Init | ArabicPos::Medi | ArabicPos::Fina => {
+                    let base = cmap_lookup_char(fmt4, fmt12, g.fallback);
+                    (base != 0 && gsub.substitute_single(g.arabic_pos, base).is_some())
+                        || cmap_lookup_char(fmt4, fmt12, g.shaped) != 0
+                }
+                ArabicPos::LamAlefIsol | ArabicPos::LamAlefFina => {
+                    resolve_shaped_gid(fmt4, fmt12, &gsub, g) != 0
+                }
+                ArabicPos::None | ArabicPos::Isol => true,
+            })
+        });
         let Some(metrics) = parse_ttf_full_metrics(&raw, &entry.family) else {
             continue;
         };
@@ -1694,11 +2170,15 @@ pub(crate) fn build_unicode_fallback_font_obj(
             .and_then(|t| raw.get(t.offset..t.offset + t.length))
             .and_then(|b| read_u16_be(b, 34))
             .unwrap_or(1) as usize;
-        chosen = Some((entry, raw, metrics, num_hmetrics));
-        break;
+        if can_shape_all {
+            chosen = Some((entry, raw, metrics, num_hmetrics, gsub));
+            break;
+        } else if fallback_unshaped.is_none() {
+            fallback_unshaped = Some((entry, raw, metrics, num_hmetrics, gsub));
+        }
     }
 
-    let Some((entry, raw, metrics, num_hmetrics)) = chosen else {
+    let Some((entry, raw, metrics, num_hmetrics, gsub)) = chosen.or(fallback_unshaped) else {
         return Err(PdfError::InvalidInput(
             "No installed embeddable TrueType font covers all characters in this edit.".into(),
         ));
@@ -1754,14 +2234,15 @@ pub(crate) fn build_unicode_fallback_font_obj(
         // Resolve font glyph IDs and CIDs in logical order first.
         let mut resolved: Vec<(LogicalGlyph, u16, f32)> = Vec::with_capacity(logical_glyphs.len());
         for g in logical_glyphs {
-            let mut gid = cmap_lookup_char(fmt4, fmt12, g.shaped);
-            if gid == 0 {
-                gid = cmap_lookup_char(fmt4, fmt12, g.fallback);
-            }
-            if gid == 0 && g.logical.chars().any(|c| c != '\u{200C}') && g.logical.len() > g.fallback.len_utf8() {
+            let gid = resolve_shaped_gid(fmt4, fmt12, &gsub, g);
+            if gid == 0
+                && g.logical.chars().any(|c| c != '\u{200C}')
+                && g.logical.len() > g.fallback.len_utf8()
+            {
                 let non_zwnj_count = g.logical.chars().filter(|&c| c != '\u{200C}').count();
                 if non_zwnj_count > 1 {
-                    // If font lacks Lam-Alef ligature glyph, emit individual letters cleanly.
+                    // If font lacks Lam-Alef ligature glyph, emit individually shaped letters cleanly.
+                    let mut seen_lam = false;
                     for sub_ch in g.logical.chars() {
                         if sub_ch == '\u{200C}' {
                             if let Some((prev_g, _, _)) = resolved.last_mut() {
@@ -1769,26 +2250,45 @@ pub(crate) fn build_unicode_fallback_font_obj(
                             }
                             continue;
                         }
-                        let sgid = cmap_lookup_char(fmt4, fmt12, sub_ch);
                         let smark = is_arabic_combining_mark(sub_ch);
+                        let sub_pos = if smark {
+                            ArabicPos::None
+                        } else if !seen_lam && sub_ch == '\u{0644}' {
+                            seen_lam = true;
+                            if g.arabic_pos == ArabicPos::LamAlefFina {
+                                ArabicPos::Medi
+                            } else {
+                                ArabicPos::Init
+                            }
+                        } else {
+                            ArabicPos::Fina
+                        };
+                        let sub_shaped = arabic_forms(sub_ch)
+                            .map(|f| match sub_pos {
+                                ArabicPos::Medi => f.medial.unwrap_or(f.final_form),
+                                ArabicPos::Init => f.initial.unwrap_or(f.isolated),
+                                ArabicPos::Fina => f.final_form,
+                                _ => f.isolated,
+                            })
+                            .unwrap_or(sub_ch);
+                        let sub_glyph = LogicalGlyph {
+                            shaped: sub_shaped,
+                            fallback: sub_ch,
+                            logical: sub_ch.to_string(),
+                            cluster: g.cluster,
+                            bidi_level: g.bidi_level,
+                            is_mark: smark,
+                            arabic_pos: sub_pos,
+                            ligature_pair: None,
+                        };
+                        let sgid = resolve_shaped_gid(fmt4, fmt12, &gsub, &sub_glyph);
                         let cid = assign_cid(sgid, &sub_ch.to_string(), smark);
                         let adv = if smark {
                             0.0
                         } else {
                             gid_width_1000(sgid) as f32
                         };
-                        resolved.push((
-                            LogicalGlyph {
-                                shaped: sub_ch,
-                                fallback: sub_ch,
-                                logical: sub_ch.to_string(),
-                                cluster: g.cluster,
-                                bidi_level: g.bidi_level,
-                                is_mark: smark,
-                            },
-                            cid,
-                            adv,
-                        ));
+                        resolved.push((sub_glyph, cid, adv));
                     }
                     continue;
                 }
@@ -2041,16 +2541,208 @@ mod tests {
 
         let (mixed, base_rtl2) = shape_unicode_line("نسخه (2026) فارسی ۱۴۰۵");
         assert!(base_rtl2);
-        assert!(mixed.iter().any(|g| g.fallback == '2' && g.bidi_level % 2 == 0));
-        assert!(mixed.iter().any(|g| g.fallback == 'ف' && g.bidi_level % 2 == 1));
+        assert!(
+            mixed
+                .iter()
+                .any(|g| g.fallback == '2' && g.bidi_level % 2 == 0)
+        );
+        assert!(
+            mixed
+                .iter()
+                .any(|g| g.fallback == 'ف' && g.bidi_level % 2 == 1)
+        );
     }
 
     #[test]
     fn shape_kurdish_sorani_letters() {
         let (glyphs, base_rtl) = shape_unicode_line("کوردی ڤۆە");
         assert!(base_rtl);
-        assert_eq!(glyphs.iter().find(|g| g.fallback == 'ڤ').map(|g| g.shaped), Some('\u{FB6C}'));
-        assert_eq!(glyphs.iter().find(|g| g.fallback == 'ۆ').map(|g| g.shaped), Some('\u{FBDA}'));
-        assert_eq!(glyphs.iter().find(|g| g.fallback == 'ە').map(|g| g.shaped), Some('\u{06D5}'));
+        assert_eq!(
+            glyphs.iter().find(|g| g.fallback == 'ڤ').map(|g| g.shaped),
+            Some('\u{FB6C}')
+        );
+        assert_eq!(
+            glyphs.iter().find(|g| g.fallback == 'ۆ').map(|g| g.shaped),
+            Some('\u{FBDA}')
+        );
+        assert_eq!(
+            glyphs.iter().find(|g| g.fallback == 'ە').map(|g| g.shaped),
+            Some('\u{06D5}')
+        );
+    }
+
+    #[test]
+    fn gsub_shapes_persian_without_presentation_forms_in_cmap() {
+        // Synthetic GSUB table (SingleSubst Format 2 for `init`/`medi`/`fina` +
+        // LigatureSubst Format 1 for `rlig`) simulating a modern GSUB-only Persian font.
+        let mut gsub = Vec::new();
+        // Header: major=1, minor=0, scriptList=10, featureList=46, lookupList=110
+        // Build sections dynamically to keep offsets exact.
+        let mut script_list = Vec::new();
+        script_list.extend_from_slice(&1u16.to_be_bytes()); // scriptCount = 1
+        script_list.extend_from_slice(b"arab");
+        script_list.extend_from_slice(&8u16.to_be_bytes()); // scriptOffset = 8
+        // Script table at offset 8: defaultLangSys=4, langSysCount=0
+        script_list.extend_from_slice(&4u16.to_be_bytes());
+        script_list.extend_from_slice(&0u16.to_be_bytes());
+        // DefaultLangSys at offset 12: lookupOrder=0, req=0xFFFF, featCount=4, [0,1,2,3]
+        script_list.extend_from_slice(&0u16.to_be_bytes());
+        script_list.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        script_list.extend_from_slice(&4u16.to_be_bytes());
+        for fi in 0u16..4 {
+            script_list.extend_from_slice(&fi.to_be_bytes());
+        }
+
+        // FeatureList: 4 features (init->0, medi->1, fina->2, rlig->3)
+        let feat_header_len = 2 + 4 * 6;
+        let mut feature_list = Vec::new();
+        feature_list.extend_from_slice(&4u16.to_be_bytes());
+        for (idx, tag) in [b"init", b"medi", b"fina", b"rlig"].iter().enumerate() {
+            feature_list.extend_from_slice(*tag);
+            feature_list.extend_from_slice(&((feat_header_len + idx * 6) as u16).to_be_bytes());
+        }
+        for li in 0u16..4 {
+            feature_list.extend_from_slice(&0u16.to_be_bytes()); // featureParamsOffset
+            feature_list.extend_from_slice(&1u16.to_be_bytes()); // lookupIndexCount = 1
+            feature_list.extend_from_slice(&li.to_be_bytes());
+        }
+
+        // Helper: build SingleSubst Format 2 lookup (coverage fmt 1 -> subst gid)
+        let make_single_lookup = |src_gid: u16, dst_gid: u16| -> Vec<u8> {
+            let mut l = Vec::new();
+            l.extend_from_slice(&1u16.to_be_bytes()); // LookupType 1
+            l.extend_from_slice(&0u16.to_be_bytes()); // LookupFlag
+            l.extend_from_slice(&1u16.to_be_bytes()); // subTableCount = 1
+            l.extend_from_slice(&8u16.to_be_bytes()); // subtableOffset = 8
+            // SingleSubst Format 2 at offset 8: fmt=2, covOff=8, glyphCount=1, subst=[dst_gid]
+            l.extend_from_slice(&2u16.to_be_bytes());
+            l.extend_from_slice(&8u16.to_be_bytes());
+            l.extend_from_slice(&1u16.to_be_bytes());
+            l.extend_from_slice(&dst_gid.to_be_bytes());
+            // Coverage Format 1 at subtable+8: fmt=1, count=1, [src_gid]
+            l.extend_from_slice(&1u16.to_be_bytes());
+            l.extend_from_slice(&1u16.to_be_bytes());
+            l.extend_from_slice(&src_gid.to_be_bytes());
+            l
+        };
+
+        // Lookup 0 (init): gid 10 (پ) -> gid 110
+        let l0 = make_single_lookup(10, 110);
+        // Lookup 1 (medi): gid 20 (ر) -> gid 120
+        let l1 = make_single_lookup(20, 120);
+        // Lookup 2 (fina): gid 30 (ا) -> gid 130
+        let l2 = make_single_lookup(30, 130);
+        // Lookup 3 (rlig): (gid 110, gid 130) -> gid 250 (Lam-Alef ligature)
+        let mut l3 = Vec::new();
+        l3.extend_from_slice(&4u16.to_be_bytes()); // LookupType 4 (LigatureSubst)
+        l3.extend_from_slice(&0u16.to_be_bytes());
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&8u16.to_be_bytes()); // subtable at +8
+        // LigatureSubst Format 1 at +8: fmt=1, covOff=8, ligSetCount=1, ligSetOff=14
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&8u16.to_be_bytes());
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&14u16.to_be_bytes());
+        // Coverage Format 1 at sub+8 (6 bytes): fmt=1, count=1, [110]
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&110u16.to_be_bytes());
+        // LigatureSet at sub+14: ligCount=1, ligOff=4
+        l3.extend_from_slice(&1u16.to_be_bytes());
+        l3.extend_from_slice(&4u16.to_be_bytes());
+        // Ligature at set+4: ligGlyph=250, compCount=2, comp=[130]
+        l3.extend_from_slice(&250u16.to_be_bytes());
+        l3.extend_from_slice(&2u16.to_be_bytes());
+        l3.extend_from_slice(&130u16.to_be_bytes());
+
+        let lookups = [&l0, &l1, &l2, &l3];
+        let mut lookup_list = Vec::new();
+        lookup_list.extend_from_slice(&(lookups.len() as u16).to_be_bytes());
+        let mut off = 2 + lookups.len() * 2;
+        for l in &lookups {
+            lookup_list.extend_from_slice(&(off as u16).to_be_bytes());
+            off += l.len();
+        }
+        for l in &lookups {
+            lookup_list.extend_from_slice(l);
+        }
+
+        let script_off = 10u16;
+        let feature_off = script_off + script_list.len() as u16;
+        let lookup_off = feature_off + feature_list.len() as u16;
+        gsub.extend_from_slice(&1u16.to_be_bytes());
+        gsub.extend_from_slice(&0u16.to_be_bytes());
+        gsub.extend_from_slice(&script_off.to_be_bytes());
+        gsub.extend_from_slice(&feature_off.to_be_bytes());
+        gsub.extend_from_slice(&lookup_off.to_be_bytes());
+        gsub.extend_from_slice(&script_list);
+        gsub.extend_from_slice(&feature_list);
+        gsub.extend_from_slice(&lookup_list);
+
+        let mut tables = HashMap::new();
+        tables.insert(
+            *b"GSUB",
+            TableRecord {
+                offset: 0,
+                length: gsub.len(),
+            },
+        );
+        let parsed = parse_arabic_gsub(&gsub, &tables);
+        assert_eq!(parsed.substitute_single(ArabicPos::Init, 10), Some(110));
+        assert_eq!(parsed.substitute_single(ArabicPos::Medi, 20), Some(120));
+        assert_eq!(parsed.substitute_single(ArabicPos::Fina, 30), Some(130));
+        assert_eq!(parsed.substitute_ligature(110, 130), Some(250));
+    }
+
+    #[test]
+    fn gsub_parses_installed_arabic_persian_font_tables() {
+        let Some(entry) = scanned_fonts().iter().find(|e| {
+            let n = e.norm_family.as_str();
+            n == "notonaskharabic" || n == "notosansarabic" || n == "vazirmatn" || n == "dejavusans"
+        }) else {
+            return;
+        };
+        let Ok(raw) = std::fs::read(&entry.path) else {
+            return;
+        };
+        let Some(tables) = parse_tables(&raw) else {
+            return;
+        };
+        let Some(cmap_rec) = tables.get(b"cmap") else {
+            return;
+        };
+        let fmt4 = find_cmap_format4(&raw, *cmap_rec);
+        let fmt12 = find_cmap_format12(&raw, *cmap_rec);
+        let gsub = parse_arabic_gsub(&raw, &tables);
+
+        // Persian letter 'پ' (U+067E) must have a distinct initial GSUB glyph.
+        let pe_base = cmap_lookup_char(fmt4, fmt12, 'پ');
+        if pe_base != 0 {
+            let pe_init = gsub.substitute_single(ArabicPos::Init, pe_base);
+            assert!(
+                pe_init.is_some_and(|g| g != pe_base),
+                "expected GSUB `init` substitution for Persian پ in {}",
+                entry.family
+            );
+        }
+        // Lam + Alef must produce a GSUB ligature when shaped.
+        let lam_base = cmap_lookup_char(fmt4, fmt12, 'ل');
+        let alef_base = cmap_lookup_char(fmt4, fmt12, 'ا');
+        if lam_base != 0 && alef_base != 0 {
+            let lam_init = gsub
+                .substitute_single(ArabicPos::Init, lam_base)
+                .unwrap_or(lam_base);
+            let alef_fina = gsub
+                .substitute_single(ArabicPos::Fina, alef_base)
+                .unwrap_or(alef_base);
+            let lig = gsub
+                .substitute_ligature(lam_init, alef_fina)
+                .or_else(|| gsub.substitute_ligature(lam_base, alef_base));
+            assert!(
+                lig.is_some(),
+                "expected GSUB Lam-Alef ligature in {}",
+                entry.family
+            );
+        }
     }
 }

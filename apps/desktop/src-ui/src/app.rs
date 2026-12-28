@@ -35,6 +35,44 @@ fn normalize_path_key(path: &str) -> String {
     }
 }
 
+/// Sentinel status text meaning "no transient message": the status bar
+/// then derives what it shows from the currently active document (or
+/// "Ready" when no document is active) instead of keeping the last
+/// event's message on screen after its context is gone.
+const STATUS_READY: &str = "__READY__";
+
+/// How long a transient status message stays before the bar falls back
+/// to the current-document view. In-progress (Idle) messages such as
+/// "Opening PDF…" have no expiry; the operation that set them replaces
+/// them when it finishes.
+fn transient_status_ttl_ms(kind: &StatusKind) -> Option<i32> {
+    match kind {
+        StatusKind::Ok => Some(5_000),
+        StatusKind::Err => Some(12_000),
+        StatusKind::Idle => None,
+    }
+}
+
+/// The document the status bar should describe right now: the active
+/// tab when it is a document, otherwise None (home / tools / spaces,
+/// or no document open at all).
+fn current_doc_status<'a>(tabs: &'a [OpenTab], active_tab_id: &str) -> Option<(&'a str, u32, u64)> {
+    tabs.iter().find(|t| t.id == active_tab_id).map(|t| {
+        (
+            t.meta.file_name.as_str(),
+            t.meta.page_count,
+            t.meta.file_size_bytes,
+        )
+    })
+}
+
+/// True when a transient message names a document that just closed, so
+/// it must not outlive that document even if another tab stays active.
+fn status_mentions_closed_doc(text: &str, file_name: &str, paths: &[&str]) -> bool {
+    (!file_name.is_empty() && text.contains(file_name))
+        || paths.iter().any(|p| !p.is_empty() && text.contains(p))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveView {
     Home,
@@ -416,11 +454,56 @@ pub fn App() -> impl IntoView {
         signal::<Vec<SavedSessionTab>>(load_saved_session());
     let (status, set_status) = signal(StatusMsg {
         kind: StatusKind::Idle,
-        text: "__READY__".to_string(),
+        text: STATUS_READY.to_string(),
     });
 
     let set_status_msg = Callback::new(move |(kind, text): (StatusKind, String)| {
         set_status.set(StatusMsg { kind, text });
+    });
+
+    // Transient status messages expire back to the current-document
+    // view; a newer message supersedes the pending expiry.
+    let status_seq = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        let msg = status.get();
+        let seq = status_seq.get_value().wrapping_add(1);
+        status_seq.set_value(seq);
+        if msg.text == STATUS_READY {
+            return;
+        }
+        let Some(ttl) = transient_status_ttl_ms(&msg.kind) else {
+            return;
+        };
+        if let Some(win) = web_sys::window() {
+            let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+                if status_seq.get_value() == seq {
+                    set_status.try_set(StatusMsg {
+                        kind: StatusKind::Idle,
+                        text: STATUS_READY.to_string(),
+                    });
+                }
+            });
+            let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                ttl,
+            );
+        }
+    });
+
+    // Switching context (another tab, home, tools) ends the previous
+    // context's transient message immediately; the bar then describes
+    // whatever is active now.
+    let last_active_tab = StoredValue::new(None::<String>);
+    Effect::new(move |_| {
+        let current = active_tab_id.get();
+        let previous = last_active_tab.get_value();
+        last_active_tab.set_value(Some(current.clone()));
+        if previous.as_deref().is_some_and(|p| p != current) {
+            set_status.try_set(StatusMsg {
+                kind: StatusKind::Idle,
+                text: STATUS_READY.to_string(),
+            });
+        }
     });
 
     // Apply theme mode (dark / light / system) to <html data-theme="...">
@@ -628,8 +711,9 @@ pub fn App() -> impl IntoView {
     });
 
     let create_template_cb = Callback::new(move |kind: String| {
+        let locale = i18n.code.get_untracked();
         wasm_bindgen_futures::spawn_local(async move {
-            match tauri_api::create_template_pdf(&kind).await {
+            match tauri_api::create_template_pdf(&kind, &locale).await {
                 Ok(path) => open_path_with_tool(path, None),
                 Err(err) => set_status.set(StatusMsg {
                     kind: StatusKind::Err,
@@ -692,6 +776,49 @@ pub fn App() -> impl IntoView {
                     Err(err) => set_status.set(StatusMsg {
                         kind: StatusKind::Err,
                         text: err,
+                    }),
+                }
+            }
+        });
+    });
+
+    let word_to_pdf_cb = Callback::new(move |_: ()| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let Some(input) = tauri_api::pick_docx().await else {
+                return;
+            };
+            let default_name = input
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("document.docx")
+                .trim_end_matches(".docx")
+                .trim_end_matches(".DOCX")
+                .to_string()
+                + ".pdf";
+            if let Some(out) = tauri_api::pick_save_pdf(&default_name).await {
+                set_status.set(StatusMsg {
+                    kind: StatusKind::Idle,
+                    text: i18n.t("status.converting_docx", "Converting Word document…"),
+                });
+                match tauri_api::docx_to_pdf(&input, &out).await {
+                    Ok(pages) => {
+                        set_status.set(StatusMsg {
+                            kind: StatusKind::Ok,
+                            text: i18n.tf(
+                                "status.created_word_pdf",
+                                "Created {pages}-page PDF from Word document",
+                                &[("pages", &pages.to_string())],
+                            ),
+                        });
+                        open_path_with_tool(out, None);
+                    }
+                    Err(err) => set_status.set(StatusMsg {
+                        kind: StatusKind::Err,
+                        text: i18n.tf(
+                            "status.err_convert_docx",
+                            "Could not convert Word document: {err}",
+                            &[("err", &err)],
+                        ),
                     }),
                 }
             }
@@ -1009,6 +1136,31 @@ pub fn App() -> impl IntoView {
     });
 
     let force_close_tab = move |id: String| {
+        // A transient message naming this document must not outlive it.
+        let closed = tabs.with_untracked(|list| {
+            list.iter().find(|t| t.id == id).map(|t| {
+                (
+                    t.meta.file_name.clone(),
+                    t.meta.file_path.clone(),
+                    t.original_path.clone(),
+                )
+            })
+        });
+        if let Some((name, file_path, original_path)) = closed {
+            let current = status.get_untracked();
+            if current.text != STATUS_READY
+                && status_mentions_closed_doc(
+                    &current.text,
+                    &name,
+                    &[file_path.as_str(), original_path.as_str()],
+                )
+            {
+                set_status.set(StatusMsg {
+                    kind: StatusKind::Idle,
+                    text: STATUS_READY.to_string(),
+                });
+            }
+        }
         set_tabs.update(|list| list.retain(|t| t.id != id));
         if active_tab_id.get_untracked() == id {
             let fallback = tabs.with_untracked(|list| {
@@ -1134,7 +1286,13 @@ pub fn App() -> impl IntoView {
         let dirty_tabs: Vec<(String, String, String)> = tabs.with_untracked(|list| {
             list.iter()
                 .filter(|t| t.dirty)
-                .map(|t| (t.id.clone(), t.meta.file_path.clone(), t.original_path.clone()))
+                .map(|t| {
+                    (
+                        t.id.clone(),
+                        t.meta.file_path.clone(),
+                        t.original_path.clone(),
+                    )
+                })
                 .collect()
         });
         wasm_bindgen_futures::spawn_local(async move {
@@ -1519,6 +1677,7 @@ pub fn App() -> impl IntoView {
             "home" => set_active_tab_id.set("home".to_string()),
             "combine" => combine_files_cb.run(()),
             "images_to_pdf" => images_to_pdf_cb.run(()),
+            "word_to_pdf" => word_to_pdf_cb.run(()),
             "scan_to_pdf" => scan_to_pdf_cb.run(()),
             "create_template" => set_active_tab_id.set("home".to_string()),
             "default_app" => set_default_app_cb.run(()),
@@ -1597,55 +1756,55 @@ pub fn App() -> impl IntoView {
                                 on:click=move |_| set_menu_open.set(false)
                             />
                             <div class="dropdown-menu">
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); open_file_dialog.run(()); }>
+                                <button type="button" on:click=move |_| { open_file_dialog.run(()); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.open_pdf", "Open PDF… (Ctrl+O)")}
                                 </button>
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); create_sample_cb.run(()); }>
+                                <button type="button" on:click=move |_| { create_sample_cb.run(()); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.new_sample", "New Sample PDF")}
                                 </button>
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); scan_to_pdf_cb.run(()); }>
+                                <button type="button" on:click=move |_| { scan_to_pdf_cb.run(()); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.scan_to_pdf", "Create from Scan...")}
                                 </button>
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); combine_files_cb.run(()); }>
+                                <button type="button" on:click=move |_| { combine_files_cb.run(()); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.combine_pdfs", "Combine PDFs…")}
                                 </button>
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); set_palette_query.set(String::new()); set_palette_index.set(0); set_palette_open.set(true); }>
+                                <button type="button" on:click=move |_| { set_palette_query.set(String::new()); set_palette_index.set(0); set_palette_open.set(true); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.command_palette", "Command Palette (Ctrl+K)")}
                                 </button>
-                                <button type="button" on:click=move |_| { set_menu_open.set(false); set_shortcuts_open.set(true); }>
+                                <button type="button" on:click=move |_| { set_shortcuts_open.set(true); set_menu_open.set(false); }>
                                     {move || i18n.t("menu.shortcuts", "Keyboard Shortcuts (?)")}
                                 </button>
                                 <button type="button" on:click=move |_| {
-                                    set_menu_open.set(false);
                                     if let Some(el) = locale_input_ref.get_untracked() {
                                         el.set_value("");
                                         el.click();
                                     }
+                                    set_menu_open.set(false);
                                 }>
                                     {move || i18n.t("lang.load_file", "Load language file (.json)…")}
                                 </button>
                                 <button type="button" on:click=move |_| {
-                                    set_menu_open.set(false);
                                     run_update_check.run(());
+                                    set_menu_open.set(false);
                                 }>
                                     {move || i18n.t("menu.check_updates", "Check for Updates...")}
                                 </button>
                                 <button type="button" on:click=move |_| {
-                                    set_menu_open.set(false);
                                     set_default_app_cb.run(());
+                                    set_menu_open.set(false);
                                 }>
                                     {move || i18n.t("menu.default_app", "Set as Default PDF App")}
                                 </button>
                                 <button type="button" on:click=move |_| {
-                                    set_menu_open.set(false);
                                     set_settings_open.set(true);
+                                    set_menu_open.set(false);
                                 }>
                                     {move || i18n.t("menu.settings", "Settings… (Ctrl+,)")}
                                 </button>
                                 <div class="dropdown-divider" />
                                 <button type="button" style="color:var(--danger)" on:click=move |_| {
-                                    set_menu_open.set(false);
                                     wasm_bindgen_futures::spawn_local(async { let _ = tauri_api::quit_app().await; });
+                                    set_menu_open.set(false);
                                 }>
                                     {move || i18n.t("menu.quit", "Quit Paperbat")}
                                 </button>
@@ -1931,6 +2090,7 @@ pub fn App() -> impl IntoView {
                             on_clear_recent=clear_recents_cb
                             on_combine_files=combine_files_cb
                             on_images_to_pdf=images_to_pdf_cb
+                            on_word_to_pdf=word_to_pdf_cb
                             on_scan_to_pdf=scan_to_pdf_cb
                             on_create_sample=create_sample_cb
                             on_create_template=create_template_cb
@@ -1997,10 +2157,25 @@ pub fn App() -> impl IntoView {
                 }>
                     {move || {
                         let s = status.get().text;
-                        if s == "__READY__" {
-                            i18n.t("status.ready", "Ready")
-                        } else {
+                        if s != STATUS_READY {
                             s
+                        } else if let Some((name, pages, size)) =
+                            tabs.with(|list| {
+                                current_doc_status(list, &active_tab_id.get())
+                                    .map(|(n, p, z)| (n.to_string(), p, z))
+                            })
+                        {
+                            i18n.tf(
+                                "status.current",
+                                "{name} ({pages} pages \u{00b7} {size})",
+                                &[
+                                    ("name", name.as_str()),
+                                    ("pages", &pages.to_string()),
+                                    ("size", &format_bytes(size)),
+                                ],
+                            )
+                        } else {
+                            i18n.t("status.ready", "Ready")
                         }
                     }}
                 </span>
@@ -2023,11 +2198,6 @@ pub fn App() -> impl IntoView {
                             }
                         }}
                     </button>
-                    <span class="status-hints">
-                        " · "
-                        <kbd>{crate::i18n::shortcut("Ctrl+K")}</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
-                        <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
-                    </span>
                 </span>
             </footer>
 
@@ -2636,10 +2806,120 @@ mod palette_tests {
         assert_eq!(palette_move(0, 1, -1), 0);
     }
 
+    // Regression guard for the top Menu closing without running the
+    // chosen item: the full-screen click-away layer must stack below
+    // the dropdown menu, or it swallows every item click.
+    #[test]
+    fn clickaway_stacks_below_dropdown_menu() {
+        fn z_index(css: &str, selector: &str) -> i64 {
+            let block = css
+                .split(selector)
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {selector} rule"));
+            let value = block
+                .lines()
+                .map(str::trim_start)
+                .find_map(|line| line.strip_prefix("z-index:"))
+                .unwrap_or_else(|| panic!("missing z-index in {selector} rule"));
+            value
+                .trim()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect::<String>()
+                .parse()
+                .unwrap_or_else(|_| panic!("unparseable z-index in {selector} rule"))
+        }
+        let css = include_str!("../styles.css");
+        assert!(
+            z_index(css, ".dropdown-clickaway {") < z_index(css, ".dropdown-menu {"),
+            "click-away layer must stay below the dropdown menu"
+        );
+    }
+
     #[test]
     fn clamp_keeps_highlight_inside_shrunk_list() {
         assert_eq!(palette_clamp(3, 5), 3);
         assert_eq!(palette_clamp(9, 5), 4);
         assert_eq!(palette_clamp(9, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod status_bar_tests {
+    use super::{
+        STATUS_READY, current_doc_status, status_mentions_closed_doc, transient_status_ttl_ms,
+    };
+    use crate::tauri_api::PdfMetadata;
+    use crate::types::{OpenTab, StatusKind};
+
+    fn tab(id: &str, name: &str, pages: u32, size: u64) -> OpenTab {
+        OpenTab {
+            id: id.to_string(),
+            original_path: format!("/docs/{name}"),
+            meta: PdfMetadata {
+                file_name: name.to_string(),
+                file_path: format!("/docs/{name}"),
+                file_size_bytes: size,
+                pdf_version: "1.7".to_string(),
+                page_count: pages,
+                encrypted: false,
+                title: None,
+                author: None,
+                subject: None,
+                creator: None,
+                pages: Vec::new(),
+            },
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            dirty: false,
+            initial_tool: None,
+            initial_tool_seq: 1,
+        }
+    }
+
+    // Open: the bar describes the newly active document.
+    // Switch: it describes the tab switched to, not the previous one.
+    // Home/tools: no document is active, so it falls back to Ready.
+    #[test]
+    fn current_doc_follows_active_tab() {
+        let tabs = vec![tab("t1", "a.pdf", 3, 1024), tab("t2", "b.pdf", 11, 2048)];
+        assert_eq!(current_doc_status(&tabs, "t1"), Some(("a.pdf", 3, 1024)));
+        assert_eq!(current_doc_status(&tabs, "t2"), Some(("b.pdf", 11, 2048)));
+        assert_eq!(current_doc_status(&tabs, "home"), None);
+        assert_eq!(current_doc_status(&tabs, "all_tools"), None);
+        assert_eq!(current_doc_status(&[], "home"), None);
+    }
+
+    // Close: after the last document closes there is nothing current
+    // left to describe, and a message naming the closed file is
+    // recognised so it can be cleared instead of lingering.
+    #[test]
+    fn close_leaves_no_stale_document() {
+        let mut tabs = vec![tab("t1", "report.pdf", 11, 64_860_000)];
+        let opened = "Opened report.pdf (11 pages · 61.86 MB)";
+        assert!(status_mentions_closed_doc(
+            opened,
+            "report.pdf",
+            &["/docs/report.pdf"]
+        ));
+        tabs.retain(|t| t.id != "t1");
+        assert_eq!(current_doc_status(&tabs, "home"), None);
+        // A message about a different, still-open document is kept.
+        assert!(!status_mentions_closed_doc(
+            "Saved other.pdf",
+            "report.pdf",
+            &["/docs/report.pdf"]
+        ));
+        assert!(!status_mentions_closed_doc(STATUS_READY, "report.pdf", &[]));
+    }
+
+    // Save / error: transient messages expire back to the
+    // current-document view; in-progress messages do not expire
+    // underneath the operation that set them.
+    #[test]
+    fn transient_messages_expire_but_progress_does_not() {
+        assert_eq!(transient_status_ttl_ms(&StatusKind::Ok), Some(5_000));
+        assert_eq!(transient_status_ttl_ms(&StatusKind::Err), Some(12_000));
+        assert_eq!(transient_status_ttl_ms(&StatusKind::Idle), None);
     }
 }

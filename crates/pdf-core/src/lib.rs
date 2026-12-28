@@ -16,6 +16,7 @@ pub mod ocr_ppocr;
 pub mod organize;
 mod page;
 pub mod pro_tools;
+mod template_strings;
 pub mod protect;
 pub mod redact;
 pub mod render;
@@ -135,20 +136,23 @@ pub use ocr::{
 pub use ocr_ppocr::PpOcrEngine;
 pub use ocr_ppocr::{
     PPOCR_ARABIC_REC_MODEL_FILE, PPOCR_DET_MODEL_FILE, PPOCR_MODELS_URL, PPOCR_ORI_MODEL_FILE,
-    PPOCR_PACK_SHA256, has_ppocr_arabic_pack, has_ppocr_orientation_pack, ppocr_supports_lang,
-    resolve_ppocr_models_dir,
+    PPOCR_PACK_SHA256, PPOCR_PACK_SIZES, PPOCR_PACK_TOTAL_BYTES, PpocrPackFileStatus,
+    PpocrPackStatus, has_ppocr_arabic_pack, has_ppocr_orientation_pack, ppocr_pack_status,
+    ppocr_supports_lang, ppocr_user_models_dir, resolve_ppocr_models_dir, sha256_file_hex,
+    verify_ppocr_file,
 };
 pub use organize::{
-    PageTransform, insert_file_pages_after, merge_pdfs, parse_page_ranges, reorder_and_transform,
-    rotate_pages, split_pdf,
+    InsertDestination, InsertFileInfo, InsertSource, PageTransform, insert_file_pages_after,
+    insert_pages_from_files, merge_pdfs, parse_page_ranges, probe_insert_file,
+    reorder_and_transform, rotate_pages, split_pdf,
 };
 pub use pro_tools::{
     CompareReport, CropMargins, DocumentAnnotation, HeaderFooterConfig, NormPoint, PdfSummary,
     TemplateKind, add_freehand_ink, add_header_footer_bates, add_sticky_note, compare_pdfs,
-    create_template_pdf, crop_page_to_rect, crop_pages, delete_annotation, list_annotations,
+    create_template_pdf, create_template_pdf_localized, crop_page_to_rect, crop_pages, delete_annotation, list_annotations,
     sanitize_metadata, summarize_pdf, update_annotation, update_metadata,
 };
-pub use protect::protect_pdf;
+pub use protect::{ProtectPermissions, protect_pdf, protect_pdf_with_permissions};
 pub use redact::add_redact_rect;
 pub use render::{
     ImageExportFormat, PdfRenderCache, RenderCacheStats, RenderedPage, export_pages_to_images,

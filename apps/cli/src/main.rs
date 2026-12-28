@@ -12,7 +12,7 @@ use pdf_core::{
     fill_form_fields, images_to_pdf, insert_blank_page, insert_file_pages_after,
     insert_image_on_page, inspect_pdf, inspect_signatures, list_bookmarks, list_form_fields,
     merge_pdfs, ocr_pdf_with_options, ocr_status_with_models_dir, parse_page_ranges,
-    preflight_audit, protect_pdf,
+    preflight_audit, protect_pdf_with_permissions, ProtectPermissions,
     rotate_pages, sanitize_metadata, search_text, sign_pdf_with_certificate, split_pdf,
     split_pdf_by_bookmarks, stamp_signature_png_pages, summarize_pdf, unlock_pdf,
     write_identity_file,
@@ -303,6 +303,27 @@ enum Commands {
         password: String,
         #[arg(short, long)]
         output: PathBuf,
+        /// Disallow printing
+        #[arg(long)]
+        no_print: bool,
+        /// Disallow ordinary copying or extraction (assistive-technology access remains enabled)
+        #[arg(long)]
+        no_copy: bool,
+        /// Disallow general document modification
+        #[arg(long)]
+        no_modify: bool,
+        /// Disallow adding or modifying annotations
+        #[arg(long)]
+        no_annotate: bool,
+        /// Disallow filling existing form fields
+        #[arg(long)]
+        no_fill_forms: bool,
+        /// Disallow page assembly operations
+        #[arg(long)]
+        no_assemble: bool,
+        /// Disallow high-quality printing
+        #[arg(long)]
+        no_high_quality_print: bool,
     },
     /// Remove password protection from an encrypted PDF
     Unlock {
@@ -885,8 +906,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input,
             password,
             output,
+            no_print,
+            no_copy,
+            no_modify,
+            no_annotate,
+            no_fill_forms,
+            no_assemble,
+            no_high_quality_print,
         } => {
-            protect_pdf(&input, &password, None, &output)?;
+            protect_pdf_with_permissions(
+                &input,
+                &password,
+                None,
+                &output,
+                ProtectPermissions {
+                    allow_printing: !no_print,
+                    allow_high_quality_printing: !no_high_quality_print,
+                    allow_copying: !no_copy,
+                    allow_modifying: !no_modify,
+                    allow_annotations: !no_annotate,
+                    allow_form_filling: !no_fill_forms,
+                    allow_document_assembly: !no_assemble,
+                },
+            )?;
             println!("Encrypted PDF with AES-256 -> {}", output.display());
         }
         Commands::Unlock {

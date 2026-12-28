@@ -217,6 +217,9 @@ pub struct OcrStatus {
     /// Installed languages grouped by engine, in the same order as `engines`.
     #[serde(default)]
     pub engine_languages: Vec<OcrEngineLanguages>,
+    /// Install state of the optional PP-OCR Arabic-script model pack.
+    #[serde(default)]
+    pub ppocr_pack: crate::ocr_ppocr::PpocrPackStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,6 +431,7 @@ pub fn ocr_status_with_models_dir(models_dir: Option<&Path>) -> OcrStatus {
         default_engine,
         languages,
         engine_languages,
+        ppocr_pack: crate::ocr_ppocr::ppocr_pack_status(models_dir),
     }
 }
 

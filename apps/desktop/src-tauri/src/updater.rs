@@ -12,11 +12,11 @@ use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use tauri::Emitter;
 
-const REPO_RELEASES_LATEST: &str = "https://github.com/ShelyGanz/paperbat/releases/latest";
+const REPO_RELEASES_LATEST: &str = "https://github.com/TargetZero1/paperbat/releases/latest";
 #[cfg(not(target_os = "android"))]
-const REPO_DOWNLOAD_BASE: &str = "https://github.com/ShelyGanz/paperbat/releases/download/";
+const REPO_DOWNLOAD_BASE: &str = "https://github.com/TargetZero1/paperbat/releases/download/";
 #[cfg(not(target_os = "android"))]
-const REPO_API_TAG_BASE: &str = "https://api.github.com/repos/ShelyGanz/paperbat/releases/tags/";
+const REPO_API_TAG_BASE: &str = "https://api.github.com/repos/TargetZero1/paperbat/releases/tags/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInfo {
@@ -262,18 +262,18 @@ pub async fn cmd_check_for_updates() -> Result<UpdateInfo, String> {
 
 fn validate_external_url(raw: &str) -> Result<String, String> {
     let parsed = url::Url::parse(raw.trim()).map_err(|_| {
-        "External links are restricted to ShelyGanz/paperbat on GitHub.".to_string()
+        "External links are restricted to TargetZero1/paperbat on GitHub.".to_string()
     })?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some()
-        || !(parsed.path() == "/ShelyGanz/paperbat"
-            || parsed.path().starts_with("/ShelyGanz/paperbat/"))
+        || !(parsed.path() == "/TargetZero1/paperbat"
+            || parsed.path().starts_with("/TargetZero1/paperbat/"))
     {
         return Err(
-            "External links are restricted to ShelyGanz/paperbat on GitHub.".to_string(),
+            "External links are restricted to TargetZero1/paperbat on GitHub.".to_string(),
         );
     }
     Ok(parsed.into())
@@ -401,7 +401,7 @@ pub async fn cmd_download_and_install_update(
         return Err("Invalid update asset name.".to_string());
     }
     if !asset_url.starts_with(REPO_DOWNLOAD_BASE) {
-        return Err("Update URL is not from ShelyGanz/paperbat releases.".to_string());
+        return Err("Update URL is not from TargetZero1/paperbat releases.".to_string());
     }
 
     let tag = format!("v{}", version.trim_start_matches(['v', 'V']));
@@ -660,9 +660,9 @@ mod tests {
     #[test]
     fn validate_external_url_allows_only_paperbat_github_https() {
         for allowed in [
-            "https://github.com/ShelyGanz/paperbat",
-            "  https://github.com/ShelyGanz/paperbat/releases/latest  ",
-            "https://github.com/ShelyGanz/paperbat/issues/15",
+            "https://github.com/TargetZero1/paperbat",
+            "  https://github.com/TargetZero1/paperbat/releases/latest  ",
+            "https://github.com/TargetZero1/paperbat/issues/15",
         ] {
             assert!(
                 validate_external_url(allowed).is_ok(),
@@ -670,13 +670,13 @@ mod tests {
             );
         }
         for rejected in [
-            "http://github.com/ShelyGanz/paperbat",
-            "https://github.com/ShelyGanz/paperbat.evil.com",
-            "https://github.com/ShelyGanz/paperbat@evil.com",
-            "https://user@github.com/ShelyGanz/paperbat",
-            "https://github.com:8443/ShelyGanz/paperbat",
-            "https://github.com/ShelyGanz/paperbat/../other/repo",
-            "https://evil.com/ShelyGanz/paperbat",
+            "http://github.com/TargetZero1/paperbat",
+            "https://github.com/TargetZero1/paperbat.evil.com",
+            "https://github.com/TargetZero1/paperbat@evil.com",
+            "https://user@github.com/TargetZero1/paperbat",
+            "https://github.com:8443/TargetZero1/paperbat",
+            "https://github.com/TargetZero1/paperbat/../other/repo",
+            "https://evil.com/TargetZero1/paperbat",
             "javascript:alert(1)",
         ] {
             assert!(

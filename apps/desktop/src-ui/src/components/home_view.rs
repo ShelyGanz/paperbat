@@ -328,6 +328,7 @@ pub fn HomeView(
     on_clear_recent: Callback<()>,
     on_combine_files: Callback<()>,
     on_images_to_pdf: Callback<()>,
+    on_word_to_pdf: Callback<()>,
     on_scan_to_pdf: Callback<()>,
     on_create_sample: Callback<()>,
     on_create_template: Callback<String>,
@@ -721,6 +722,8 @@ pub fn HomeView(
                                                                 on_combine_files.run(());
                                                             } else if tid == "images_to_pdf" {
                                                                 on_images_to_pdf.run(());
+                                                            } else if tid == "word_to_pdf" {
+                                                                on_word_to_pdf.run(());
                                                             } else if tid == "scan_to_pdf" {
                                                                 on_scan_to_pdf.run(());
                                                             } else {

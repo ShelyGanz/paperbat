@@ -462,6 +462,19 @@ pub async fn pick_open_pdf() -> Option<String> {
     normalize_selected_path(val.as_str()?.to_string()).await
 }
 
+/// Pick one Word (.docx) document for the Word to PDF tool.
+pub async fn pick_docx() -> Option<String> {
+    let args = serde_json::json!({
+        "options": {
+            "multiple": false,
+            "directory": false,
+            "filters": [{ "name": "Word Documents (.docx)", "extensions": ["docx"] }]
+        }
+    });
+    let val: serde_json::Value = tauri_invoke("plugin:dialog|open", &args).await.ok()?;
+    normalize_selected_path(val.as_str()?.to_string()).await
+}
+
 pub async fn pick_multiple_pdfs() -> Vec<String> {
     let args = serde_json::json!({
         "options": {
@@ -520,10 +533,11 @@ pub async fn pick_single_image() -> Option<String> {
     normalize_selected_path(val.as_str()?.to_string()).await
 }
 
-pub async fn pick_insertable_file() -> Option<String> {
+/// Pick one or more files whose pages can be inserted (PDF, Word, image).
+pub async fn pick_insertable_files() -> Vec<String> {
     let args = serde_json::json!({
         "options": {
-            "multiple": false,
+            "multiple": true,
             "directory": false,
             "filters": [
                 { "name": "PDF, Word & Images", "extensions": ["pdf", "docx", "png", "jpg", "jpeg", "webp", "bmp"] },
@@ -533,8 +547,19 @@ pub async fn pick_insertable_file() -> Option<String> {
             ]
         }
     });
-    let val: serde_json::Value = tauri_invoke("plugin:dialog|open", &args).await.ok()?;
-    val.as_str().map(ToString::to_string)
+    let Ok(val) = tauri_invoke::<serde_json::Value, _>("plugin:dialog|open", &args).await else {
+        return Vec::new();
+    };
+    let paths = if let Some(arr) = val.as_array() {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect()
+    } else if let Some(s) = val.as_str() {
+        vec![s.to_string()]
+    } else {
+        Vec::new()
+    };
+    normalize_selected_paths(paths).await
 }
 
 pub async fn pick_output_dir() -> Option<String> {
@@ -1187,10 +1212,10 @@ pub async fn summarize_pdf(path: &str, max_points: usize) -> Result<PdfSummary, 
     .await
 }
 
-pub async fn create_template_pdf(kind: &str) -> Result<String, String> {
+pub async fn create_template_pdf(kind: &str, locale: &str) -> Result<String, String> {
     tauri_invoke(
         "cmd_create_template_pdf",
-        &serde_json::json!({ "kind": kind }),
+        &serde_json::json!({ "kind": kind, "locale": locale }),
     )
     .await
 }
@@ -1363,6 +1388,26 @@ pub struct OcrEngineLanguages {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PpocrPackFileStatus {
+    pub name: String,
+    pub present: bool,
+    pub verified: bool,
+    /// Actual size on disk in bytes; `0` when absent.
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PpocrPackStatus {
+    pub installed: bool,
+    pub orientation_installed: bool,
+    pub verified: bool,
+    pub models_dir: Option<String>,
+    /// Expected size of the full pack in bytes.
+    pub total_bytes: u64,
+    pub files: Vec<PpocrPackFileStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OcrStatus {
     pub available: bool,
     pub engines: Vec<String>,
@@ -1371,6 +1416,9 @@ pub struct OcrStatus {
     /// Installed languages grouped by engine (absent in older backends).
     #[serde(default)]
     pub engine_languages: Vec<OcrEngineLanguages>,
+    /// PP-OCR Arabic-script model pack state (absent in older backends).
+    #[serde(default)]
+    pub ppocr_pack: PpocrPackStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1392,6 +1440,39 @@ pub struct OcrResult {
 
 pub async fn ocr_status() -> Result<OcrStatus, String> {
     tauri_invoke("cmd_ocr_status", &serde_json::json!({})).await
+}
+
+/// Download (or repair) the PP-OCR Arabic-script model pack. Fails with the
+/// exact error string `"cancelled"` when cancelled via [`cancel_ppocr_download`].
+pub async fn download_ppocr_pack() -> Result<PpocrPackStatus, String> {
+    tauri_invoke("cmd_download_ppocr_pack", &serde_json::json!({})).await
+}
+
+pub async fn cancel_ppocr_download() -> Result<(), String> {
+    tauri_invoke_unit("cmd_cancel_ppocr_download", &serde_json::json!({})).await
+}
+
+/// Progress payload of the `ocr-models-progress` event; `downloaded` counts the
+/// whole pack against `total`, across all three files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrModelsProgress {
+    pub stage: String,
+    pub file: String,
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+/// Subscribe to model-pack download progress, on the same pattern as the
+/// `ocr-progress` listener in the studio.
+pub fn listen_ocr_models_progress<F>(mut handler: F)
+where
+    F: FnMut(OcrModelsProgress) + 'static,
+{
+    listen_tauri_event("ocr-models-progress", move |payload| {
+        if let Ok(progress) = serde_json::from_value::<OcrModelsProgress>(payload) {
+            handler(progress);
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1421,18 +1502,52 @@ pub async fn ocr_pdf(
     .await
 }
 
-pub async fn insert_file_pages(
+/// A file that can be inserted from, as reported by the backend probe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InsertFileInfo {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub page_count: u32,
+}
+
+/// One source file plus its page selection (`"1,5-9,12"`; `None` = all).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InsertSource {
+    pub path: String,
+    pub pages: Option<String>,
+}
+
+/// Where inserted pages land. Page numbers are 1-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InsertDestination {
+    BeforePage { page: u32 },
+    AfterPage { page: u32 },
+    Start,
+    End,
+}
+
+pub async fn probe_insert_file(path: &str) -> Result<InsertFileInfo, String> {
+    tauri_invoke(
+        "cmd_probe_insert_file",
+        &serde_json::json!({ "path": path }),
+    )
+    .await
+}
+
+pub async fn insert_pages_from_files(
     input: &str,
-    insert_path: &str,
-    after_page: u32,
+    sources: &[InsertSource],
+    destination: InsertDestination,
     output: &str,
 ) -> Result<u32, String> {
     tauri_invoke(
-        "cmd_insert_file_pages",
+        "cmd_insert_pages_from_files",
         &serde_json::json!({
             "input": input,
-            "insertPath": insert_path,
-            "afterPage": after_page,
+            "sources": sources,
+            "destination": destination,
             "output": output
         }),
     )
@@ -1683,4 +1798,23 @@ pub fn set_document_theme(theme: &str) {
 pub fn now_hhmm() -> String {
     let d = js_sys::Date::new_0();
     format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+}
+
+#[cfg(test)]
+mod insert_wire_tests {
+    use super::{InsertDestination, InsertSource};
+
+    #[test]
+    fn insert_dtos_match_backend_wire_shape() {
+        let dest = serde_json::to_string(&InsertDestination::BeforePage { page: 2 }).unwrap();
+        assert_eq!(dest, r#"{"kind":"before_page","page":2}"#);
+        let dest = serde_json::to_string(&InsertDestination::End).unwrap();
+        assert_eq!(dest, r#"{"kind":"end"}"#);
+        let source = serde_json::to_string(&InsertSource {
+            path: "/tmp/a.pdf".to_string(),
+            pages: Some("1,3".to_string()),
+        })
+        .unwrap();
+        assert_eq!(source, r#"{"path":"/tmp/a.pdf","pages":"1,3"}"#);
+    }
 }
