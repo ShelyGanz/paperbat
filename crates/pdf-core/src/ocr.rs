@@ -249,18 +249,28 @@ pub struct OcrResult {
     pub pages: Vec<OcrPageResult>,
 }
 
-fn find_tesseract_bin() -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "windows") {
-        &[
-            "tesseract",
-            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        ]
-    } else {
-        &["tesseract"]
-    };
+/// Tesseract commands to probe, in order: `PATH` first, then standard install locations.
+/// macOS apps opened from Finder or the Dock get launchd's minimal `PATH`, which
+/// leaves out the Homebrew and MacPorts folders.
+const TESSERACT_CANDIDATES: &[&str] = if cfg!(target_os = "windows") {
+    &[
+        "tesseract",
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    ]
+} else if cfg!(target_os = "macos") {
+    &[
+        "tesseract",
+        "/opt/homebrew/bin/tesseract",
+        "/usr/local/bin/tesseract",
+        "/opt/local/bin/tesseract",
+    ]
+} else {
+    &["tesseract"]
+};
 
-    for cand in candidates {
+fn find_tesseract_bin() -> Option<PathBuf> {
+    for cand in TESSERACT_CANDIDATES {
         let mut cmd = Command::new(cand);
         cmd.arg("--version");
         #[cfg(target_os = "windows")]
@@ -1729,11 +1739,11 @@ fn choose_ocr_engine(
             if available.is_empty() {
                 if !ocrs_supports_lang(lang) {
                     return Err(PdfError::InvalidInput(format!(
-                        "No offline OCR engine here can read '{lang}': the built-in ocrs model supports Western Latin scripts only. Install tesseract-ocr with language data for '{lang}' (for example 'apt install tesseract-ocr-ara' on Debian/Ubuntu or 'brew install tesseract') or, on Windows, install the matching OCR language pack."
+                        "No offline OCR engine here can read '{lang}': the built-in ocrs model supports Western Latin scripts only. Install tesseract-ocr with language data for '{lang}' (for example 'apt install tesseract-ocr-ara' on Debian/Ubuntu or 'brew install tesseract tesseract-lang' on macOS) or, on Windows, install the matching OCR language pack."
                     )));
                 }
                 return Err(PdfError::InvalidInput(
-                    "No offline OCR engine found. Install tesseract-ocr (e.g. apt install tesseract-ocr / brew install tesseract) or provide ocrs models via --models / PAPERBAT_OCR_MODELS.".into(),
+                    "No offline OCR engine found. Install tesseract-ocr (e.g. apt install tesseract-ocr / brew install tesseract tesseract-lang) or provide ocrs models via --models / PAPERBAT_OCR_MODELS.".into(),
                 ));
             }
             if available
@@ -2332,6 +2342,16 @@ mod tests {
         assert!(ocr_engine_supports_language("windows", &langs, "auto"));
         assert!(!ocr_engine_supports_language("windows", &langs, "fra"));
         assert!(!ocr_engine_supports_language("windows", &langs, "ara+eng"));
+    }
+
+    #[test]
+    fn tesseract_candidates_try_path_before_install_locations() {
+        assert_eq!(TESSERACT_CANDIDATES[0], "tesseract");
+        #[cfg(target_os = "macos")]
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            let bin = format!("{dir}/tesseract");
+            assert!(TESSERACT_CANDIDATES.contains(&bin.as_str()), "missing {bin}");
+        }
     }
 
     #[test]
