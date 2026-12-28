@@ -5,6 +5,8 @@ mod android_file_import;
 #[cfg(not(target_os = "android"))]
 mod clipboard;
 #[cfg(target_os = "macos")]
+mod default_app;
+#[cfg(target_os = "macos")]
 mod macos;
 mod ocr_models;
 mod printing;
@@ -1510,7 +1512,11 @@ async fn cmd_check_default_pdf_app() -> bool {
             }
             false
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            default_app::is_default()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             false
         }
@@ -1627,7 +1633,11 @@ async fn cmd_set_default_pdf_app() -> Result<String, String> {
         }
         #[cfg(target_os = "macos")]
         {
-            Ok("macos_finder_guide".to_string())
+            if default_app::set_default() {
+                Ok("set_macos_default".to_string())
+            } else {
+                Ok("macos_finder_guide".to_string())
+            }
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {

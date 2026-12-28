@@ -1159,7 +1159,7 @@ pub fn HomeView(
                                 </div>
                                 <p>{move || i18n.t("home.default_app.desc", "Double-click any PDF on your computer to open straight in Paperbat.")}</p>
                                 <button type="button" class="btn btn-sm" on:click=move |_| on_set_default_app.run(())>
-                                    {move || if is_default_pdf_app.get() {
+                                    {move || if is_default_pdf_app.get() && !crate::i18n::is_mac() {
                                         i18n.t("home.default_app.manage", "Open Settings")
                                     } else {
                                         i18n.t("home.default_app.btn", "Set as Default PDF App")

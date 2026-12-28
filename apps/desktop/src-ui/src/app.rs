@@ -1395,6 +1395,16 @@ pub fn App() -> impl IntoView {
             set_is_default_pdf_app.try_set(is_def);
         });
 
+        // The default can also be changed in Finder while the app is open.
+        if crate::i18n::is_mac() {
+            listen_tauri_event("tauri://focus", move |_| {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let is_def = tauri_api::check_default_pdf_app().await;
+                    set_is_default_pdf_app.try_set(is_def);
+                });
+            });
+        }
+
         listen_tauri_event("tauri://drag-leave", move |_| set_drag_hover.set(false));
         listen_tauri_event("tauri://drag-drop", move |payload| {
             set_drag_hover.set(false);
@@ -1632,7 +1642,7 @@ pub fn App() -> impl IntoView {
                             "status.default_win_opened",
                             "Opened Windows Default Apps. Select .pdf and choose Paperbat.",
                         ),
-                        "set_linux_default" => {
+                        "set_linux_default" | "set_macos_default" => {
                             set_is_default_pdf_app.try_set(true);
                             i18n.t(
                                 "status.default_linux_set",
